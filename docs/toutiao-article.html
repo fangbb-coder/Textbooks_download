@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>给 AI Agent 装上这个 Skill：中小学电子教材，不开浏览器、不登录，直接下载</title>
+<!--
+【发布前自用提示（复制粘贴进编辑器时本段不会被带入正文）】
+1. 标题可用：给 AI Agent 装上这个 Skill：中小学电子教材，不开浏览器、不登录，直接下载
+2. 封面图建议：脚本命令截图 + 三本教材 PDF 缩略图；文中【图片位】处需在头条编辑器单独上传图片。
+3. 全站外链：头条对外链/引流有限制。仓库地址放在文末即可；若被折叠，可同时置顶评论。
+4. 本文件为自包含 HTML：所有样式内联、无 JS、无外链资源，浏览器打开后全选复制，粘进头条编辑器即为带格式正文。
+-->
+</head>
+<body style="margin:0;padding:0;background:#ffffff;">
+
+<div style="max-width:760px;margin:0 auto;padding:20px 16px 60px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;font-size:16px;line-height:1.85;color:#333333;word-break:break-word;">
+
+<h1 style="font-size:24px;line-height:1.5;font-weight:700;color:#111111;margin:0 0 10px;">给 AI Agent 装上这个 Skill：中小学电子教材，不开浏览器、不登录，直接下载</h1>
+
+<p style="font-size:15px;color:#8a8a8a;margin:0 0 24px;padding-bottom:12px;border-bottom:1px solid #eeeeee;">
+把国家中小学智慧教育平台的三个公开接口包成一个 Skill，装进 Claude Code、MiniMax Code、Cursor、Codex 等任意 AI Agent，就能用一句话下载官方电子教材。
+</p>
+
+<p style="margin:0 0 18px;">家里有孩子上学的朋友，或者平时要备课的老师，应该都熟悉「国家中小学智慧教育平台」——教育部做的免费教育资源平台，从小学到高中、各个年级、各种学科的电子教材都有，还有一些课程教学、教师研修、家庭教育之类的资源。</p>
+
+<p style="margin:0 0 18px;">但真要下载一本教材，流程是这样的：</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f7f9fc;border-left:4px solid #2d7ff9;border-radius:4px;">
+<p style="margin:0 0 8px;">1. 打开网站</p>
+<p style="margin:0 0 8px;">2. 选学段 → 年级 → 学科 → 教材版本</p>
+<p style="margin:0 0 8px;">3. 找到对应的书，点开阅读器</p>
+<p style="margin:0 0 8px;">4. 有的书还得先登录</p>
+<p style="margin:0;">5. 导出 / 打印</p>
+</div>
+
+<p style="margin:0 0 18px;">麻烦的不是点几下，而是<strong>版本容易选错</strong>。同一个「四年级上册数学」，平台上能翻出人教版、冀教版、北师大版、苏教版、青岛版……还有「五·四学制」的变体。两个版本封面长得几乎一样，给孩子下错是常事。</p>
+
+<p style="margin:0 0 18px;">我把这个平台背后的数据接口扒了一遍，包成了一个 <strong>Skill</strong>——一个可以直接装进 AI Agent 里的东西。装上之后，你只要说人话，剩下的它自己干。</p>
+
+<div style="margin:24px 0;padding:16px 18px;background:#fff8e6;border:1px solid #ffe1a8;border-radius:6px;">
+<p style="margin:0 0 8px;font-weight:700;color:#8a5a00;">先摆数据</p>
+<p style="margin:0;">· 索引 <strong>3565 条</strong>教材记录，覆盖小学到高中全学科<br>
+· <strong>不需要浏览器、不需要 Selenium、不需要登录</strong><br>
+· 纯 Python 标准库，零第三方依赖</p>
+</div>
+
+<h2 style="font-size:19px;font-weight:700;color:#111111;margin:32px 0 14px;padding-left:10px;border-left:4px solid #2d7ff9;">一、它是怎么工作的</h2>
+
+<p style="margin:0 0 18px;">原理不复杂，就三个公开只读接口：</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f6f8fa;border-radius:6px;overflow-x:auto;font-size:14px;line-height:1.7;">
+<pre style="margin:0;background:transparent;color:#24292f;font-family:Consolas,Monaco,'Courier New',monospace;font-size:14px;white-space:pre;"><code>① 教材总索引（检索用）
+   https://s-file-1.ykt.cbern.com.cn/zxx/ndrs/resources/tch_material/version/data_version.json
+   → 4 个分片 part_100~103.json，共 3565 条教材记录
+
+② 单本教材详情（取 PDF 直链）
+   https://s-file-{1|2|3}.ykt.cbern.com.cn/zxx/ndrv2/resources/tch_material/details/{contentId}.json
+   → ti_items[].ti_storages[] 里 .pdf 那条就是原书
+
+③ PDF 文件直链
+   https://r{1|2|3}-ndr.ykt.cbern.com.cn/edu_product/esp/assets/{contentId}.pkg/{文件名}.pdf</code></pre>
+</div>
+
+<p style="margin:0 0 18px;">每条教材记录都带着一组标签：<strong>学段、年级、学科、版本、册次</strong>。版本标签的格式是「人教版（主编：吴欣）」这种——出版社和主编写在一起，所以机器能精确锁定到唯一一本，不用靠书名猜。</p>
+
+<p style="margin:0 0 18px;">顺手记两个坑（我自己撞出来的）：详情接口的路径是 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">ndrv2</code> + <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">details</code>（复数），跟列表接口的 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">ndrs</code> 不一样，写错直接 403；另外详情里给的地址是 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">-ndr-private</code> 主机（要登录，401），把主机名里的 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">-ndr-private.</code> 换成 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">-ndr.</code> 就是公开 CDN，免登录直下。</p>
+
+<h2 style="font-size:19px;font-weight:700;color:#111111;margin:32px 0 14px;padding-left:10px;border-left:4px solid #2d7ff9;">二、AI Agent 到底怎么集成这个 Skill</h2>
+
+<p style="margin:0 0 18px;">这是大家最关心的部分，我按 Agent 类型分四种讲，都有可以直接抄的用法。</p>
+
+<h3 style="font-size:17px;font-weight:700;color:#222222;margin:26px 0 12px;">方式一：装进支持 Skill 的 Agent</h3>
+
+<p style="margin:0 0 18px;">Claude Code、MiniMax Code、OpenCode 这类 Agent 有「技能目录」的概念，把 Skill 目录丢进去，它就会自动认领。</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f6f8fa;border-radius:6px;overflow-x:auto;">
+<pre style="margin:0;background:transparent;color:#24292f;font-family:Consolas,Monaco,'Courier New',monospace;font-size:14px;white-space:pre;"><code># Windows
+.\install.ps1
+
+# macOS / Linux
+chmod +x install.sh && ./install.sh</code></pre>
+</div>
+
+<p style="margin:0 0 18px;">脚本会把 Skill 装进这几个位置（检测不到目录会跳过，不会乱建）：</p>
+
+<div style="margin:0 0 18px;overflow-x:auto;">
+<table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.7;">
+<thead><tr>
+<th style="border:1px solid #e3e6eb;padding:8px 10px;background:#fafbfc;text-align:left;">Agent</th>
+<th style="border:1px solid #e3e6eb;padding:8px 10px;background:#fafbfc;text-align:left;">技能目录</th>
+</tr></thead>
+<tbody>
+<tr><td style="border:1px solid #e3e6eb;padding:8px 10px;">MiniMax Code</td><td style="border:1px solid #e3e6eb;padding:8px 10px;"><code>~/.minimax/skills/smartedu-download/</code></td></tr>
+<tr><td style="border:1px solid #e3e6eb;padding:8px 10px;">Claude Code</td><td style="border:1px solid #e3e6eb;padding:8px 10px;"><code>~/.claude/skills/smartedu-download/</code></td></tr>
+<tr><td style="border:1px solid #e3e6eb;padding:8px 10px;">OpenCode</td><td style="border:1px solid #e3e6eb;padding:8px 10px;"><code>~/.config/opencode/skill/smartedu-download/</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p style="margin:0 0 18px;">装完之后，<strong>直接说人话就行</strong>，不用记命令：</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f7f9fc;border-left:4px solid #2d7ff9;border-radius:4px;">
+<p style="margin:0;color:#1a1a1a;">「下载人教版（主编吴欣）小学四年级上册《英语》电子教材，先到平台检索并把候选版本发我确认，确认后下载到 D:\教学资料。」</p>
+</div>
+
+<p style="margin:0 0 18px;">这句话里包含了三要素：<strong>版本（出版社+主编）、年级册次、目标目录</strong>。Agent 拿到后会自己去检索、把候选列给你、等你点头、然后才下载。</p>
+
+<div style="margin:22px 0;padding:14px 16px;border:2px dashed #d0d7de;border-radius:6px;text-align:center;color:#8c959f;font-size:14px;">
+【图片位：Agent 自动检索教材并列出候选版本表的截图】
+</div>
+
+<h3 style="font-size:17px;font-weight:700;color:#222222;margin:26px 0 12px;">方式二：给「会读 AGENTS.md」的 Agent</h3>
+
+<p style="margin:0 0 18px;">Codex、Cursor、Cline、Roo、Aider、Continue 这类 Agent 会在干活前读项目根目录的 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">AGENTS.md</code>。所以我把这个 Skill 的<strong>触发条件、确认流程、硬规则</strong>全写进了仓库根的 AGENTS.md——克隆仓库、在仓库里干活，Agent 就自动知道有这么个工具可用，不用装任何东西。</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f6f8fa;border-radius:6px;overflow-x:auto;">
+<pre style="margin:0;background:transparent;color:#24292f;font-family:Consolas,Monaco,'Courier New',monospace;font-size:14px;white-space:pre;"><code># AGENTS.md 里的核心规则节选
+
+1. 先补齐版本信息（学段+年级、学科、册次、版本=出版社+主编），
+   缺就问用户，不要替他猜。
+2. 先检索，把候选（版本/主编/出版社/册次/页数/大小/contentId）
+   发给用户确认，确认后才下载。
+3. 下载后回报文件绝对路径、大小、页数。
+   脚本提示「图片版（无文本层）」时必须如实说明。</code></pre>
+</div>
+
+<p style="margin:0 0 18px;">Cursor 和 GitHub Copilot 我也各配了一份：仓库里带了 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">.cursor/rules/</code> 和 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">.github/copilot-instructions.md</code>，克隆即生效。</p>
+
+<h3 style="font-size:17px;font-weight:700;color:#222222;margin:26px 0 12px;">方式三：当成一条 CLI 命令用</h3>
+
+<p style="margin:0 0 18px;">任何能执行 shell 命令的 Agent——哪怕它压根不支持 Skill——都能直接调这个脚本。三条命令，一个都不复杂：</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f6f8fa;border-radius:6px;overflow-x:auto;">
+<pre style="margin:0;background:transparent;color:#24292f;font-family:Consolas,Monaco,'Courier New',monospace;font-size:14px;white-space:pre;"><code># 检索（版本可以用出版社，也可以用主编名精确锁定）
+python skills/smartedu-download/scripts/smartedu.py search \
+  --stage 小学 --grade 四年级 --subject 英语 --version 吴欣 --volume 上册
+
+# 下载
+python skills/smartedu-download/scripts/smartedu.py download \
+  --stage 小学 --grade 四年级 --subject 数学 --version 人教版 --volume 上册 \
+  --out "./教学资料"
+
+# 批量：同一个条件下的全部命中项
+python skills/smartedu-download/scripts/smartedu.py download \
+  --grade 四年级 --volume 上册 --subject 语文 --version 统编 --all --out "./教学资料"
+
+# 单本详情（标题/状态/平台声明页数/PDF 直链）
+python skills/smartedu-download/scripts/smartedu.py info &lt;contentId&gt;</code></pre>
+</div>
+
+<p style="margin:0 0 18px;">加 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">--json</code> 会输出机器可读结果，方便 Agent 自己解析、自己写后续逻辑。</p>
+
+<h3 style="font-size:17px;font-weight:700;color:#222222;margin:26px 0 12px;">方式四：接进你自己的工作流</h3>
+
+<p style="margin:0 0 18px;">脚本是纯标准库的，接口也简单，三行就能接进任何 Python 自动化：</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f6f8fa;border-radius:6px;overflow-x:auto;">
+<pre style="margin:0;background:transparent;color:#24292f;font-family:Consolas,Monaco,'Courier New',monospace;font-size:14px;white-space:pre;"><code>import subprocess, json
+
+out = subprocess.run(
+    ["python", "skills/smartedu-download/scripts/smartedu.py",
+     "search", "--grade", "四年级", "--subject", "数学", "--json"],
+    capture_output=True, text=True, encoding="utf-8")
+
+books = json.loads(out.stdout)
+for b in books:
+    print(b["title"], b["version"], b["contentId"])</code></pre>
+</div>
+
+<p style="margin:0 0 18px;">再往前一步：下完之后直接喂给 PDF 解析工具或大模型，就能自动出练习卷、抽知识点、生成课时教案——这是把它当「教材资料库」而不是「下载器」用。</p>
+
+<h2 style="font-size:19px;font-weight:700;color:#111111;margin:32px 0 14px;padding-left:10px;border-left:4px solid #2d7ff9;">三、一个完整的真实过程</h2>
+
+<p style="margin:0 0 18px;">以「下载人教版小学四年级上册数学」为例，实际走下来是这样：</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f7f9fc;border-left:4px solid #2d7ff9;border-radius:4px;font-size:15px;">
+<p style="margin:0 0 10px;"><strong>① 用户</strong>：下载人教版小学四年级上册数学电子教材</p>
+<p style="margin:0 0 10px;"><strong>② Agent</strong>：检索到唯一命中——版本「人教版」、出版社「人民教育出版社」、127 页、15.0MB，contentId <code style="background:#eaeef2;padding:2px 5px;border-radius:3px;font-size:13px;">654e3d1e…</code>。请确认是否下载这一本。</p>
+<p style="margin:0 0 10px;"><strong>③ 用户</strong>：确认</p>
+<p style="margin:0 0 10px;"><strong>④ Agent</strong>：下载完成 → 校验 %PDF 魔数 → 实际 127 页 vs 平台声明 127 页 ✓ → 实际 15,724,558 字节 vs 平台声明 15,724,558 字节 ✓ → 打开首页确认封面是「义务教育教科书 数学 四年级 上册」→ 回报文件路径。</p>
+<p style="margin:0;"><strong>⑤ 结果</strong>：一个能直接打印、而且带文字层（可搜词、可出题）的 PDF。</p>
+</div>
+
+<p style="margin:0 0 18px;">注意第 ② 步——<strong>Agent 没有自己拍板</strong>，而是把候选摆出来等人确认。因为在教育场景里，版本选错比下载失败更麻烦。</p>
+
+<h2 style="font-size:19px;font-weight:700;color:#111111;margin:32px 0 14px;padding-left:10px;border-left:4px solid #2d7ff9;">四、实测下来的三本教材</h2>
+
+<div style="margin:0 0 18px;overflow-x:auto;">
+<table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.7;">
+<thead><tr>
+<th style="border:1px solid #e3e6eb;padding:8px 10px;background:#fafbfc;text-align:left;">教材</th>
+<th style="border:1px solid #e3e6eb;padding:8px 10px;background:#fafbfc;text-align:left;">版本</th>
+<th style="border:1px solid #e3e6eb;padding:8px 10px;background:#fafbfc;text-align:left;">页数</th>
+<th style="border:1px solid #e3e6eb;padding:8px 10px;background:#fafbfc;text-align:left;">大小</th>
+<th style="border:1px solid #e3e6eb;padding:8px 10px;background:#fafbfc;text-align:left;">文字层</th>
+</tr></thead>
+<tbody>
+<tr><td style="border:1px solid #e3e6eb;padding:8px 10px;">数学 四年级上册</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">人教版</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">127</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">15.0MB</td><td style="border:1px solid #e3e6eb;padding:8px 10px;color:#1a7f37;">有</td></tr>
+<tr><td style="border:1px solid #e3e6eb;padding:8px 10px;">语文 四年级上册</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">统编版</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">138</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">18.1MB</td><td style="border:1px solid #e3e6eb;padding:8px 10px;color:#1a7f37;">有</td></tr>
+<tr><td style="border:1px solid #e3e6eb;padding:8px 10px;">英语（PEP）四年级上册</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">人教版</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">94</td><td style="border:1px solid #e3e6eb;padding:8px 10px;">115.2MB</td><td style="border:1px solid #e3e6eb;padding:8px 10px;color:#b26b00;">无（图片版）</td></tr>
+</tbody>
+</table>
+</div>
+
+<p style="margin:0 0 18px;">三本的页数和字节数，都和平台自己声明的元数据逐项对上。</p>
+
+<h2 style="font-size:19px;font-weight:700;color:#111111;margin:32px 0 14px;padding-left:10px;border-left:4px solid #2d7ff9;">五、它也有边界，得多说一句</h2>
+
+<p style="margin:0 0 14px;">工具好用归好用，但有几件事我得讲清楚，不然容易白忙：</p>
+
+<p style="margin:0 0 14px;"><strong>1. 有些书的「源 PDF」要登录。</strong>不是所有教材的源文件都在公开 CDN 上有副本。英语 PEP 那本就是：私有主机 401、公开主机 403。但它的<strong>页面图是公开的</strong>（1303×1842，约 154dpi，够打印）。所以我给脚本加了兜底——自动把 94 张页面图合成成 A4 PDF。代价是<strong>图片版没有文字层</strong>，搜词和自动出题得先 OCR。想要带文字层的原版，只能在浏览器里登录平台手动下载。</p>
+
+<p style="margin:0 0 14px;"><strong>2. 平台的标签不一定符合口语。</strong>比如语文在平台上标的是「统编版」而不是「人教版」，你按「人教版」去查是查不到的，得放宽一档。</p>
+
+<p style="margin:0 0 14px;"><strong>3. 小学英语有两个「人教版」。</strong>PEP（吴欣）和精通版（苗兴伟）是两套完全不同的教材，平台标签一样，光看标签分不出来，只能看标题。所以脚本默认把候选全列出来。</p>
+
+<p style="margin:0 0 18px;"><strong>4. 平台接口会变。</strong>接口路径、标签维度我都记在仓库的 <code style="background:#f2f3f5;padding:2px 5px;border-radius:3px;font-size:14px;">references/endpoints.md</code> 里，失效时照着那份文档重新定位就行。</p>
+
+<h2 style="font-size:19px;font-weight:700;color:#111111;margin:32px 0 14px;padding-left:10px;border-left:4px solid #2d7ff9;">六、开源了，随便拿</h2>
+
+<p style="margin:0 0 18px;">代码全在 GitHub，一个文件夹的事，没有任何第三方依赖，MIT 随便用：</p>
+
+<div style="margin:0 0 18px;padding:14px 16px;background:#f6f8fa;border-radius:6px;overflow-x:auto;">
+<pre style="margin:0;background:transparent;color:#24292f;font-family:Consolas,Monaco,'Courier New',monospace;font-size:14px;white-space:pre;"><code>https://github.com/fangbb-coder/Textbooks_download</code></pre>
+</div>
+
+<p style="margin:0 0 18px;">仓库里除了 Skill 本体，还给了四种 Agent 的接入口（AGENTS.md / Copilot 指令 / Cursor 规则 / 一键安装脚本），你手上是什么 Agent，照对应那节抄就行。</p>
+
+<p style="margin:0 0 18px;">最后说两句合规：教材资源来自教育部国家中小学智慧教育平台，版权归各出版社所有，这个工具只用于<strong>个人学习与教学准备</strong>，请遵守平台使用协议，别批量囤、别再分发。仓库本身不含任何教材文件，只有工具。</p>
+
+<p style="margin:0 0 18px;">如果你也在给孩子备教材，或者每天要准备好几科的课件，这个 Skill 应该能省你不少翻网页的时间。</p>
+
+<div style="margin:26px 0 0;padding:14px 16px;background:#f7f9fc;border-radius:6px;text-align:center;color:#666666;font-size:14px;">
+—— 觉得有用的话，点个赞；版本有拿不准的，评论区说说，我帮你查平台上有哪几个版本。
+</div>
+
+</div>
+</body>
+</html>
