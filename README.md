@@ -1,0 +1,241 @@
+# Textbooks_download
+
+**国家中小学智慧教育平台（basic.smartedu.cn）电子教材检索与下载** —— 一个可被任意 AI Agent 调用的 Skill，外加一条独立可跑的 CLI。
+
+不碰浏览器、不用 Selenium、不用登录。三个公开只读接口直接定位官方电子教材，按「学段 / 年级 / 学科 / 版本 / 册次」检索，核对版本后下载 PDF。
+
+> 平台实测索引 **3565 条**教材记录，覆盖小学到高中全学科。
+
+---
+
+## 目录
+
+- [30 秒上手](#30-秒上手)
+- [它能做什么](#它能做什么)
+- [安装](#安装)
+- [各 AI Agent 适配](#各-ai-agent-适配)
+- [使用方式](#使用方式)
+- [工作原理](#工作原理)
+- [已知限制](#已知限制)
+- [目录结构](#目录结构)
+- [合规与免责](#合规与免责)
+
+---
+
+## 30 秒上手
+
+**给 AI Agent 一句话**（推荐，会自动走「检索 → 确认 → 下载」）：
+
+```
+下载人教版（主编吴欣）小学四年级上册《英语》电子教材。
+先到国家中小学智慧教育平台检索并把候选版本发我确认，确认后下载到 D:\教学资料。
+```
+
+**直接跑 CLI：**
+
+```bash
+python skills/smartedu-download/scripts/smartedu.py search \
+  --stage 小学 --grade 四年级 --subject 数学 --version 人教版 --volume 上册
+
+python skills/smartedu-download/scripts/smartedu.py download \
+  --stage 小学 --grade 四年级 --subject 数学 --version 人教版 --volume 上册 \
+  --out "./教学资料"
+```
+
+macOS / Linux 把 `python` 换成 `python3`；Windows 下 `py` 也可以。
+
+---
+
+## 它能做什么
+
+| 能力 | 说明 |
+|---|---|
+| 五维检索 | 学段 / 年级 / 学科 / 版本 / 册次；`--version` 支持用**主编名**做子串匹配（`--version 吴欣`） |
+| 版本核对 | 同一册可能有多个版本、甚至两个系列（人教 PEP vs 人教精通）。脚本列全候选，**由人确认后**才下载 |
+| 下载 PDF | 优先取平台源文件；取不到时自动用公开页面图合成 A4 PDF |
+| 自动校验 | 校验 `%PDF` 魔数、实际页数 vs 平台声明页数、实际字节数 vs 平台声明字节数，不符就报警 |
+| 本地缓存 | 教材索引缓存在 `%LOCALAPPDATA%/smartedu-cache`（Linux/macOS 为 `~/.cache`），24 小时自动刷新 |
+| 零依赖 | 纯 Python 标准库；合成 PDF 时可选 PyMuPDF / Pillow（都没有会自动降级） |
+
+---
+
+## 安装
+
+### 方式一：一键脚本（推荐）
+
+Windows（PowerShell）：
+
+```powershell
+.\install.ps1
+```
+
+macOS / Linux：
+
+```bash
+chmod +x install.sh && ./install.sh
+```
+
+常用参数：
+
+```powershell
+.\install.ps1 -DryRun              # 只看会装到哪，不实际复制
+.\install.ps1 -Targets mcode,claude  # 只装指定 agent
+.\install.ps1 -Force              # 即使没检测到 agent 目录也创建
+.\install.ps1 -Local              # 额外在本仓库内建 .claude/ 与 .minimax/ 副本
+```
+
+### 方式二：手动复制
+
+把 `skills/smartedu-download/` 整个目录复制到你的 agent 的技能目录即可（见下一节）。
+
+### 方式三：不用 skill，直接用 CLI
+
+任何能执行 shell 命令的 agent 都能直接用，不装 skill 也行：
+
+```bash
+python <本仓库>/skills/smartedu-download/scripts/smartedu.py --help
+```
+
+---
+
+## 各 AI Agent 适配
+
+| AI Agent | 识别机制 | 安装位置 |
+|---|---|---|
+| MiniMax Code (MCode) | 用户级技能目录 | `~/.minimax/skills/smartedu-download/` |
+| Claude Code | `.claude/skills/<name>/SKILL.md` | `~/.claude/skills/smartedu-download/` |
+| OpenCode | `~/.config/opencode/skill/<name>/SKILL.md` | `~/.config/opencode/skill/smartedu-download/` |
+| Codex / Cursor / Copilot / Cline / Roo / Aider… | 读仓库根 `AGENTS.md` | 本仓库已自带，无需安装 |
+| GitHub Copilot | `.github/copilot-instructions.md` | 本仓库已自带 |
+| Cursor | `.cursor/rules/*.mdc` | 本仓库已自带 |
+| 任意有 shell 的 agent | 直接调 CLI | 无需安装 |
+
+> 不确定你的 agent 怎么找技能目录？跑一次 `install.ps1`，它会打印装到了哪些位置。
+
+**各 Agent 的差异与适配方式：**
+
+- **技能型 agent**（MCode / Claude Code / OpenCode）：把目录塞进技能目录即可，`SKILL.md` 的 frontmatter 描述会决定何时触发。
+- **读 `AGENTS.md` 型**（Codex、OpenCode、Cline、Roo、Aider、Continue 等）：本仓库根目录的 `AGENTS.md` 写明了触发条件、确认流程和硬规则，agent 进到仓库里就能读到。
+- **IDE 型**（Cursor、Copilot）：本仓库已带 `.cursor/rules/smartedu-download.mdc` 与 `.github/copilot-instructions.md`。
+- **纯工具型**：直接调 `scripts/smartedu.py`，三个子命令 `search` / `download` / `info`，`--json` 输出机器可读结果，方便 agent 解析。
+
+---
+
+## 使用方式
+
+### 检索
+
+```bash
+# 精确：版本用出版社名
+python scripts/smartedu.py search --stage 小学 --grade 四年级 --subject 数学 --version 人教版 --volume 上册
+
+# 用主编名精确锁定
+python scripts/smartedu.py search --stage 小学 --grade 四年级 --subject 英语 --version 吴欣 --volume 上册
+
+# 反查：同册次全部版本（确认唯一性）
+python scripts/smartedu.py search --stage 小学 --grade 四年级 --subject 语文 --volume 上册
+
+# 机器可读
+python scripts/smartedu.py search --grade 四年级 --subject 数学 --json
+```
+
+### 下载
+
+```bash
+# 按条件（默认只下第一条匹配）
+python scripts/smartedu.py download --stage 小学 --grade 四年级 --subject 数学 --version 人教版 --volume 上册 --out "./教学资料"
+
+# 批量：同条件下全部命中项
+python scripts/smartedu.py download --grade 四年级 --volume 上册 --subject 语文 --version 统编 --all --out "./教学资料"
+
+# 指定 contentId
+python scripts/smartedu.py download --id 654e3d1e-c995-4340-81c5-abd7881d835b --out "./教学资料"
+
+# 只看直链不下载
+python scripts/smartedu.py download --id <contentId> --dry-run
+```
+
+### 单本详情
+
+```bash
+python scripts/smartedu.py info <contentId>
+```
+
+输出含：标题、上下架状态、平台声明的页数与字节数、全部 PDF 直链（含公开 CDN 与需登录的私有 CDN 两组）。
+
+---
+
+## 工作原理
+
+三个公开只读接口，全部免鉴权：
+
+```
+① 教材总索引（检索用）
+   https://s-file-1.ykt.cbern.com.cn/zxx/ndrs/resources/tch_material/version/data_version.json
+   → 4 个分片 part_100~103.json，共 3565 条教材记录
+
+② 单本教材详情（取 PDF 直链）
+   https://s-file-{1|2|3}.ykt.cbern.com.cn/zxx/ndrv2/resources/tch_material/details/{contentId}.json
+   → ti_items[].ti_storages[] 里 .pdf 那条是原书
+
+③ PDF 文件直链
+   https://r{1|2|3}-ndr.ykt.cbern.com.cn/edu_product/esp/assets/{contentId}.pkg/{文件名}.pdf
+```
+
+**两个关键细节：**
+
+1. 详情接口路径是 `ndrv2` + `details`（复数），跟列表接口的 `ndrs` 不一样，写错直接 403。
+2. 详情里给的 host 是 `r*-ndr-private`（需登录，401）。把 `-ndr-private.` 换成 `-ndr.` 就是公开 CDN，免登录直下。
+
+**标签维度**（教材记录用 `tag_list[]` 携带）：
+
+| tag_dimension_id | 含义 | 示例 |
+|---|---|---|
+| `zxxxd` | 学段 | 小学 / 初中 / 高中 |
+| `zxxnj` | 年级 | 四年级 |
+| `zxxcc` | 册次 | 上册 / 下册 |
+| `zxxbb` | 版本 | 人教版（主编：吴欣）/ 统编版 |
+| `zxxxk` | 学科 | 数学 / 语文 / 英语 |
+
+详见 `skills/smartedu-download/references/endpoints.md`。
+
+---
+
+## 已知限制
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `--version 人教版` 查语文是 0 条 | 平台把语文标成**统编版**（人教社编），不是「人教版」 | 放宽一档：`--version 统编` |
+| 小学英语出现两个「人教版」 | PEP（吴欣）与精通版（苗兴伟）是两套教材 | 看标题区分，或用 `--version 吴欣` / `--version 苗兴伟` |
+| 某些书下载 401 / 403 | 该书的**源 PDF** 在公开 CDN 没有副本（网页端需登录），但**页面图**是公开的 | 脚本自动兜底：下载全部页面图合成 A4 PDF，并标注「图片版（无文本层）」 |
+| 图片版 PDF 搜不到字 | 图片 PDF 没有文本层 | 需要出题/检索时先 OCR；或用浏览器登录平台手动下载带文本层的原版 |
+| `basic.smartedu.cn` 页面路由 403 | 平台 WAF 拦截脚本请求 | 不要抓页面 HTML，走上面的数据接口 |
+
+**实测差异（2026-11）**：人教版数学四年级上册源 PDF 公开可下、15MB、**带文本层**；人教版英语 PEP 四年级上册源 PDF 需登录，脚本自动合成了 94 页图片版。
+
+---
+
+## 目录结构
+
+```
+Textbooks_download/
+├── README.md                       # 本文件（人类 + agent 通用说明）
+├── AGENTS.md                       # 给读 AGENTS.md 的 agent（Codex/OpenCode/Cline…）
+├── install.ps1 / install.sh        # 一键装进各 agent 的技能目录
+├── .github/copilot-instructions.md # GitHub Copilot
+├── .cursor/rules/                  # Cursor
+├── skills/smartedu-download/
+│   ├── SKILL.md                    # 技能说明：触发条件、执行流程、失败处理
+│   ├── scripts/smartedu.py         # 检索/下载/详情 CLI
+│   └── references/endpoints.md     # 接口速查与踩坑记录
+└── 教学资料/                        # 下载产物（.gitignore 已排除）
+```
+
+---
+
+## 合规与免责
+
+- 本工具只下载**国家中小学智慧教育平台**公开发布的电子教材，供**个人学习与教学准备**使用。请遵守平台使用协议，不批量囤积、不再分发。
+- 教材著作权归各出版社所有（人民教育出版社等）。本仓库**不含任何教材文件**，只提供下载工具。
+- 平台接口与路径可能变更，接口细节记录在 `references/endpoints.md`，失效时按该文档重新定位。
+- 本仓库未附开源许可证，默认保留全部权利。若要让他人合法复用，请自行添加 LICENSE（如 MIT / Apache-2.0）。

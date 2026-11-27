@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# 下载产物：教材 PDF 不要提交
+*.pdf
+教学资料/

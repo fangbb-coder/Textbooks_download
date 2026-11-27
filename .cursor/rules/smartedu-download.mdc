@@ -1,0 +1,19 @@
+---
+description: 国家中小学智慧教育平台电子教材检索与下载（basic.smartedu.cn）
+globs:
+alwaysApply: false
+---
+
+当用户要下载/查找小学、初中、高中的**电子教材 / 教科书 / 课本 / 教材 PDF / 备课资源**时，使用本仓库的
+`skills/smartedu-download/` 技能。
+
+规则：
+
+1. 先确认版本信息（学段+年级、学科、册次、版本=出版社+主编）。平台把语文标为「统编版」；
+   小学英语有 PEP（吴欣）与精通版（苗兴伟）两套「人教版」。缺失就问用户，不要猜。
+2. 先检索，把候选（版本/主编/出版社/册次/页数/大小/contentId）发给用户确认，确认后再下载。
+3. 命令：
+   `python skills/smartedu-download/scripts/smartedu.py search|download|info ...`
+4. 下载后回报文件绝对路径、大小、页数。脚本提示「图片版（无文本层）」时必须如实说明：搜词/出题需先 OCR。
+
+详见 `README.md`。
