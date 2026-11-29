@@ -327,7 +327,7 @@ def _is_noise(r):
         return True
     if "仅供个人学习" in name or "未经授权" in name:
         return True
-    if r["size"] >= 20:
+    if name == "目录":
         return True
     return len(name) > (40 if r["own_printed"] else 8)
 
