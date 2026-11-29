@@ -208,9 +208,14 @@ def download_with_resume(url, dest, timeout=180, progress=True):
                 mode, done = "wb", 0
                 if clen:
                     total = clen
+            read_error = None
             with open(part, mode) as out:
                 while True:
-                    chunk = resp.read(262144)
+                    try:
+                        chunk = resp.read(262144)
+                    except Exception as exc:
+                        read_error = exc
+                        break
                     if not chunk:
                         break
                     out.write(chunk)
@@ -221,6 +226,10 @@ def download_with_resume(url, dest, timeout=180, progress=True):
                         sys.stdout.flush()
             if progress:
                 sys.stdout.write(chr(13) + chr(10))
+            if read_error is not None:
+                # 连接中途断开：保留 .part，下一轮用 Range 续传
+                time.sleep(1)
+                continue
             if total is not None and done < total:
                 time.sleep(1)
                 continue           # 未收满 → 下一轮用 Range 续传
@@ -341,8 +350,16 @@ def _toc_lines(doc, pg):
     return out
 
 
-def _is_noise(r):
-    """目录页里的水印、页脚说明、目录大标题等非条目行。"""
+OCR_NOISE_WORDS = ("仅供个人学习", "未经授权", "出版社", "义务教育教科书",
+                   "教科书", "版权", "印刷", "ISBN")
+
+
+def _is_noise(r, ocr=False):
+    """目录页里的水印、页脚说明、目录大标题等非条目行。
+
+    OCR 路径（ocr=True）不能靠「长度 > 8」判噪声：识别质量差时标题会丢掉页码，
+    真正的条目名（如 Unit 1 Helping at home）也会被误删。改为只按水印关键词过滤。
+    """
     name = r["name"]
     if not name:
         return True
@@ -350,6 +367,10 @@ def _is_noise(r):
         return True
     if name == "目录":
         return True
+    if ocr:
+        if any(w in name for w in OCR_NOISE_WORDS):
+            return True
+        return len(name) > 60
     return len(name) > (40 if r["own_printed"] else 8)
 
 
@@ -547,6 +568,7 @@ def parse_toc(doc):
     if not pages:
         return [], 0
     entries = _parse_text_toc(doc, pages)
+    used = list(pages)          # 实际解析过的目录页
     got = [e for e in entries if e.get("own_printed") is not None]
     if len(got) < 3:
         marked = [p for p in pages if any(_strip_ws(ln) == "目录" for ln in _page_lines(doc, p))]
@@ -554,7 +576,10 @@ def parse_toc(doc):
         g = _assemble_graphical(_parse_graphical_toc(doc, gpages))
         if len([e for e in g if e.get("own_printed") is not None]) > len(got):
             entries = g
-    return entries, (max(pages) + 1 if pages else 0)
+            used = gpages
+    # toc_end 必须覆盖所有解析过的目录页：图解目录跨页时，
+    # 少了它会把「目录续页」当正文，标题在目录页也出现时书签会指回目录页
+    return entries, (max(used) + 1 if used else 0)
 
 
 def _record_from_text(page, raw, printed, size, x0, block=0, line=0, keep_space=False):
@@ -716,7 +741,7 @@ def _parse_ocr_toc(ocr_pages, dpi):
     recs = []
     for pg in pages:
         recs.extend(_ocr_records(pg, ocr_pages.get(pg, []), dpi))
-    recs = [r for r in recs if not _is_noise(r)]
+    recs = [r for r in recs if not _is_noise(r, ocr=True)]
     recs = [r for r in recs if _strip_ws(r["name"]).lower() not in OCR_TOC_WORDS]
     if not recs:
         return [], 0
@@ -1393,6 +1418,12 @@ def _write_ocr_text(path, ocr_pages, order):
 def _write_searchable_pdf(src, dest, ocr_pages, dpi):
     """把 OCR 文本以不可见文字层写回 PDF，使其可搜索、可复制。"""
     import fitz
+    try:
+        dpi = int(dpi)
+    except (TypeError, ValueError):
+        raise ValueError("dpi 必须是整数")
+    if not (36 <= dpi <= 600):
+        raise ValueError("dpi 需在 36-600 之间（当前 %d）" % dpi)
     shutil.copy2(src, dest)
     doc = fitz.open(dest)
     scale = 72.0 / float(dpi)
@@ -1451,6 +1482,12 @@ def cmd_ocr(args):
         doc.close()
         print("输入不是 PDF 文件：%s" % path, file=sys.stderr)
         return 2
+    # 页范围先校验：--pages 写错时不该先加载 OCR 模型（medium 加载要好几秒）
+    pages = _parse_page_spec(args.pages, doc.page_count)
+    if not pages:
+        doc.close()
+        print("没有要处理的页：%s" % args.pages, file=sys.stderr)
+        return 2
     try:
         engine = ocr_engine.make_engine(model=args.model, engine=args.engine,
                                         prefer=args.backend)
@@ -1459,10 +1496,6 @@ def cmd_ocr(args):
         print("OCR 引擎不可用：%s" % exc, file=sys.stderr)
         return 2
     try:
-        pages = _parse_page_spec(args.pages, doc.page_count)
-        if not pages:
-            print("没有要处理的页：%s" % args.pages, file=sys.stderr)
-            return 2
         print("OCR 引擎：%s（模型 %s / %s），共 %d 页"
               % (engine.name, args.model, args.engine, len(pages)))
         ocr_pages = _ocr_pdf_pages(doc, engine, pages, args.dpi, args.progress)
@@ -1492,8 +1525,10 @@ def cmd_ocr(args):
                 resolved = _locate(page_lines, page_flat, entries, toc_end, loose=True)
                 toc = []
                 prev = 1
+                missing = 0
                 for e, pg in zip(entries, resolved):
                     if pg is None:
+                        missing += 1
                         continue
                     lv = min(e.get("level", 3), prev + 1)
                     toc.append([lv, e["label"], pg + 1])
@@ -1504,6 +1539,8 @@ def cmd_ocr(args):
                     doc.save(dest)
                     doc.close()
                     done.append("%s（%d 个书签）" % (dest, len(toc)))
+                    if missing:
+                        print("  未能定位到正文页的条目：%d / %d" % (missing, len(entries)))
                 else:
                     doc.close()
                     print("目录条目未能定位到正文页。")

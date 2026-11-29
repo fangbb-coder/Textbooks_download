@@ -12,7 +12,8 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRYRUN=1 ;;
     --force)   FORCE=1 ;;
     --local)   LOCAL=1 ;;
-    --targets) shift; TARGETS="$1" ;;
+    --targets) shift; TARGETS="${1:-}"
+               [[ -n "$TARGETS" ]] || { echo "--targets 需要一个值（如 --targets mcode,claude）" >&2; exit 1; } ;;
     -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 1 ;;
   esac
@@ -60,5 +61,5 @@ if [[ $LOCAL -eq 1 ]]; then
 fi
 
 echo
-echo "用法自检: python3 "<技能目录>/scripts/smartedu.py" search --help"
+echo '用法自检: python3 "<技能目录>/scripts/smartedu.py" search --help'
 echo "提示: Codex / Cursor / Copilot / Cline 等读 AGENTS.md 的 agent，在仓库根直接用即可，无需安装。"

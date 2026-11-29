@@ -26,4 +26,5 @@ $argv = @{
 }
 if ($Force) { $argv['Force'] = $true }
 & $target @argv
-exit $LASTEXITCODE
+# 子脚本是 .ps1，$LASTEXITCODE 不会回传（它只由外部命令设置），显式返回 0
+exit 0

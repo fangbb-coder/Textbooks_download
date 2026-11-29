@@ -61,6 +61,7 @@ if (-not (Test-Path $vpy)) { throw "虚拟环境里找不到 python.exe：$vpy" 
 
 Write-Host "==> 升级 pip" -ForegroundColor Cyan
 & $vpy -m pip install --upgrade pip -q
+if ($LASTEXITCODE -ne 0) { throw "pip 升级失败" }
 
 Write-Host "==> 安装 paddlepaddle==$PaddleVersion / paddleocr==$PaddleOcrVersion / pymupdf" -ForegroundColor Cyan
 & $vpy -m pip install "paddlepaddle==$PaddleVersion" "paddleocr==$PaddleOcrVersion" pymupdf

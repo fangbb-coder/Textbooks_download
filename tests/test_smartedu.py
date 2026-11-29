@@ -344,6 +344,84 @@ for label, fname, want_n, want_lv in BOOKS:
     check("book/%s-reread" % label, len(d.get_toc()), want_n)
     d.close()
 
+
+# ------------------------------------------------------------------ 图解目录跨页
+section("I 图解目录跨页（toc_end 必须覆盖所有目录页）")
+def build_graphical(path, toc_pages, body_titles):
+    d = fitz.open()
+    for pi, items in enumerate(toc_pages):
+        pg = d.new_page(width=595, height=842)
+        if pi == 0:
+            pg.insert_text((60, 60), "目录", fontsize=18, fontname="china-s")
+        y = 140 if pi == 0 else 100
+        for badge, title, num in items:
+            pg.insert_text((60, y), badge, fontsize=16, fontname="china-s")
+            pg.insert_text((110, y), title, fontsize=12, fontname="china-s")
+            pg.insert_text((480, y), str(num), fontsize=12)
+            y += 40
+    for t in body_titles:
+        pg = d.new_page(width=595, height=842)
+        pg.insert_text((100, 200), t, fontsize=14, fontname="china-s")
+    d.save(path); d.close()
+
+gp = os.path.join(TMP, "graphical2.pdf")
+build_graphical(gp,
+                [[("一", "万以上数的认识", 2), ("二", "三位数乘两位数", 3)],
+                 [("三", "除数是两位数的除法", 4), ("四", "解决问题", 5), ("五", "统计与概率", 6)]],
+                ["万以上数的认识", "三位数乘两位数", "除数是两位数的除法", "解决问题", "统计与概率"])
+doc = fitz.open(gp)
+marked = [x for x in se._toc_pages(doc)
+          if any(se._strip_ws(l) == "目录" for l in se._page_lines(doc, x))]
+gpages = se._graphical_pages(doc, marked)
+entries, toc_end = se.parse_toc(doc)
+check("g/toc-detected-2-pages", len(gpages), 2)
+check("g/toc_end-covers-toc", toc_end, max(gpages) + 1)
+check("g/entries-count", len(entries), 10)
+pl, pf = se._pdf_page_lines(doc)
+res = se._locate(pl, pf, entries, toc_end)
+names = [e["name"] for e in entries]
+check("g/loc-unit1", res[names.index("第一单元")], 2)
+check("g/loc-item3", res[names.index("除数是两位数的除法")], 4)
+check("g/loc-item5", res[names.index("统计与概率")], 6)
+check("g/no-toc-page-hit", any(p in (0, 1) for p in res if p is not None), False)
+doc.close()
+
+section("J OCR 噪声判定（标题丢了页码不能被误删）")
+check("nois/ocr-keeps-long-title",
+      se._is_noise({"name": "Unit 1 Helping at home", "own_printed": None}, ocr=True), False)
+check("nois/ocr-drops-watermark",
+      se._is_noise({"name": "人民教育出版社", "own_printed": None}, ocr=True), True)
+check("nois/ocr-drops-legal",
+      se._is_noise({"name": "仅供个人学习使用，未经授权不得...", "own_printed": None}, ocr=True), True)
+check("nois/text-layer-unchanged",
+      se._is_noise({"name": "阅读", "own_printed": None}), False)
+check("nois/text-layer-drops-long",
+      se._is_noise({"name": "x" * 20, "own_printed": None}), True)
+
+section("K 可搜索 PDF 的 dpi 兜底")
+try:
+    se._write_searchable_pdf(plain, os.path.join(TMP, "ws_bad.pdf"), {}, 0)
+    check("ws/dpi0-raises", "no-raise", "ValueError")
+except ValueError:
+    check("ws/dpi0-raises", "ValueError", "ValueError")
+except Exception as e:
+    check("ws/dpi0-raises", type(e).__name__, "ValueError")
+
+section("L 安装脚本退出码")
+BASH = "C:/Program Files/Git/bin/bash.exe"
+if os.path.exists(BASH):
+    import subprocess
+    r = subprocess.run([BASH, os.path.join(REPO, "install.sh"), "--dry-run", "--targets", "mcode"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    check("inst/sh-exit-0", r.returncode, 0)
+    check("inst/sh-hint-printed", "用法自检" in (r.stdout or ""), True)
+    r2 = subprocess.run([BASH, os.path.join(REPO, "install.sh"), "--targets"],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    check("inst/sh-targets-needs-value", r2.returncode, 1)
+    check("inst/sh-targets-msg", "--targets" in (r2.stderr or ""), True)
+else:
+    print("  SKIP  安装脚本检查（未找到 Git Bash）")
+
 print("\n---- fails=%d ----" % len(FAILS))
 if MUTATED:
     print("MUTATED:", MUTATED)
