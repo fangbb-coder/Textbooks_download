@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -267,6 +268,8 @@ GROUP_WORDS = {
     "拓展阅读", "单元复习", "复习", "小结",
 }
 UNIT_RE = re.compile(r"^第[一二三四五六七八九十百零]+单元")
+UNIT_EN_RE = re.compile(r"^(unit|module)\s*\d+", re.I)
+SECTION_RE = re.compile(r"^(appendix|revision|review|index|glossary)\b", re.I)
 LEADER_RE = re.compile(r"[.．·‧…・]{2,}")
 SPACE_RE = re.compile(r"[\s\u00a0\u2000-\u200f\u3000]+")
 
@@ -301,22 +304,13 @@ def _toc_lines(doc, pg):
             if not meaningful:
                 continue
             raw = LEADER_RE.sub("", "".join(s.get("text", "") for s in body))
-            flat = SPACE_RE.sub("", raw).replace("◎", "")
-            m = re.match(r"^(\d+)(\*?)(.*)$", flat)
-            num = m.group(1) if m else ""
-            star = m.group(2) if m else ""
-            name = m.group(3) if m else flat
-            if not name:
-                continue
-            label = ("%s%s %s" % (num, star, name)) if num else name
-            out.append({
-                "page": pg, "block": bi, "line": li,
-                "label": label, "name": name, "num": num, "star": star,
-                "own_printed": int(last) if has_page else None,
-                "circle": "◎" in raw,
-                "size": round(meaningful[-1].get("size", 0), 1),
-                "x0": round(min(s.get("bbox", [0, 0, 0, 0])[0] for s in meaningful), 1),
-            })
+            rec = _record_from_text(
+                pg, raw, int(last) if has_page else None,
+                round(meaningful[-1].get("size", 0), 1),
+                round(min(s.get("bbox", [0, 0, 0, 0])[0] for s in meaningful), 1),
+                block=bi, line=li)
+            if rec:
+                out.append(rec)
     return out
 
 
@@ -394,49 +388,8 @@ def _parse_text_toc(doc, pages):
     recs = [r for r in recs if not _is_noise(r)]
     if not recs:
         return [], 0
-    for i, r in enumerate(recs):
-        if UNIT_RE.match(r["name"]):
-            r["kind"] = "unit"
-        elif r["circle"]:
-            r["kind"] = "circle"
-        elif r["name"] in GROUP_WORDS:
-            r["kind"] = "group"
-        elif r["own_printed"] is not None:
-            r["kind"] = "item"
-        elif r["size"] < 12.5:
-            r["kind"] = "group"
-        else:
-            prev = recs[i - 1] if i else None
-            r["kind"] = "wrap" if (prev and prev["kind"] == "group") else "group"
-    entries = []
-    i = 0
-    while i < len(recs):
-        r = recs[i]
-        if r["kind"] == "wrap":
-            parts = [r]
-            j = i + 1
-            while j < len(recs) and recs[j]["kind"] == "wrap":
-                parts.append(recs[j])
-                j += 1
-            if j < len(recs) and recs[j]["own_printed"] is not None:
-                parts.append(recs[j])
-                entries.append(_merge_parts(parts))
-                i = j + 1
-                continue
-            r["kind"] = "group"
-        entries.append(r)
-        i += 1
-    _assign_levels(entries)
-    for e in entries:
-        e["printed"] = e["own_printed"]
-        e["verify"] = e["own_printed"] is not None
-    for i, e in enumerate(entries):
-        if e["printed"] is None:
-            for j in range(i + 1, len(entries)):
-                if entries[j]["printed"] is not None:
-                    e["printed"] = entries[j]["printed"]
-                    break
-    return entries
+    _classify_records(recs)
+    return _finalize_entries(recs)
 
 
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
@@ -577,11 +530,191 @@ def parse_toc(doc):
     return entries, (max(pages) + 1 if pages else 0)
 
 
-def _title_on_page(title, lines, flat=None):
+def _record_from_text(page, raw, printed, size, x0, block=0, line=0, keep_space=False):
+    """把一行原始文字变成目录条目记录（PDF 文本层与 OCR 结果共用同一套字段）。"""
+    if keep_space:
+        flat = re.sub(r"[\u00a0\u2000-\u200f\u3000]+", " ", raw).replace("◎", "").strip()
+    else:
+        flat = SPACE_RE.sub("", raw).replace("◎", "")
+    m = re.match(r"^(\d+)(\*?)(.*)$", flat)
+    num = m.group(1) if m else ""
+    star = m.group(2) if m else ""
+    name = (m.group(3) if m else flat).strip()
+    if not name:
+        return None
+    label = ("%s%s %s" % (num, star, name)) if num else name
+    return {
+        "page": page, "block": block, "line": line,
+        "label": label, "name": name, "num": num, "star": star,
+        "own_printed": printed,
+        "circle": "◎" in raw,
+        "size": round(size, 1), "x0": round(x0, 1),
+    }
+
+
+def _classify_records(recs):
+    """给目录记录分类：unit / circle / group / item / wrap。
+
+    层级不靠字号（人教教材里单元与课文同为 13pt），靠「单元标记 / 分组标题 / ◎ / 课号」。
+    """
+    for i, r in enumerate(recs):
+        if UNIT_RE.match(r["name"]) or UNIT_EN_RE.match(r["name"]):
+            r["kind"] = "unit"
+        elif SECTION_RE.match(r["name"]):
+            r["kind"] = "unit"
+        elif r["circle"]:
+            r["kind"] = "circle"
+        elif r["name"] in GROUP_WORDS:
+            r["kind"] = "group"
+        elif r["own_printed"] is not None:
+            r["kind"] = "item"
+        elif r["size"] < 12.5:
+            r["kind"] = "group"
+        else:
+            prev = recs[i - 1] if i else None
+            r["kind"] = "wrap" if (prev and prev["kind"] == "group") else "group"
+
+
+def _finalize_entries(recs):
+    """合并折行标题 -> 定层级 -> 分组标题借用其后条目的页码。"""
+    entries = []
+    i = 0
+    while i < len(recs):
+        r = recs[i]
+        if r["kind"] == "wrap":
+            parts = [r]
+            j = i + 1
+            while j < len(recs) and recs[j]["kind"] == "wrap":
+                parts.append(recs[j])
+                j += 1
+            if j < len(recs) and recs[j]["own_printed"] is not None:
+                parts.append(recs[j])
+                entries.append(_merge_parts(parts))
+                i = j + 1
+                continue
+            r["kind"] = "group"
+        entries.append(r)
+        i += 1
+    _assign_levels(entries)
+    for e in entries:
+        e["printed"] = e["own_printed"]
+        e["verify"] = e["own_printed"] is not None
+    for i, e in enumerate(entries):
+        if e["printed"] is None:
+            for j in range(i + 1, len(entries)):
+                if entries[j]["printed"] is not None:
+                    e["printed"] = entries[j]["printed"]
+                    break
+    return entries
+
+
+OCR_TOC_WORDS = ("目录", "contents", "tableofcontents", "目錄")
+
+
+def _ocr_rows(items):
+    """把 OCR 结果按行聚合（纵向重叠超过一半算同一行）。"""
+    boxes = [(it["box"], it["text"]) for it in items if it.get("box") and it.get("text")]
+    boxes.sort(key=lambda b: (b[0][1] + b[0][3]) / 2.0)
+    rows = []
+    for box, text in boxes:
+        y0, y1 = box[1], box[3]
+        hit = None
+        for row in rows:
+            overlap = min(y1, row["y1"]) - max(y0, row["y0"])
+            if overlap > 0.5 * max(1.0, min(y1 - y0, row["y1"] - row["y0"])):
+                hit = row
+                break
+        if hit is None:
+            rows.append({"y0": y0, "y1": y1, "cells": [(box, text)]})
+        else:
+            hit["cells"].append((box, text))
+            hit["y0"] = min(hit["y0"], y0)
+            hit["y1"] = max(hit["y1"], y1)
+    rows.sort(key=lambda r: r["y0"])
+    return rows
+
+
+def _ocr_records(page, items, dpi):
+    """OCR 结果 -> 目录条目记录（字段与 _toc_lines 一致）。
+
+    行内最右侧的纯数字当作印刷页码；行高换算成近似字号（用于层级判定）。
+    """
+    out = []
+    for ri, row in enumerate(_ocr_rows(items)):
+        cells = sorted(row["cells"], key=lambda c: c[0][0])
+        printed = None
+        if len(cells) > 1:
+            tail = cells[-1][1].strip()
+            if tail.isdigit() and len(tail) <= 4:
+                printed = int(tail)
+                cells = cells[:-1]
+        raw = " ".join(c[1].strip() for c in cells)
+        raw = re.sub(r"\s{2,}", " ", raw).strip()
+        if not raw:
+            continue
+        if printed is None:
+            # 识别质量差时页码会粘在标题尾巴上（如 "…community38"），把它拆出来
+            m = re.match(r"^(.*\D)(\d{1,4})$", raw)
+            if m and not m.group(1).endswith(" "):
+                raw = m.group(1).strip()
+                printed = int(m.group(2))
+        h = max(c[0][3] - c[0][1] for c in cells)
+        # PP-OCR 的检测框纵向留白较大，0.45 是按实测校准的字号换算系数
+        size = h * 72.0 / float(dpi) * 0.45
+        x0 = min(c[0][0] for c in cells)
+        rec = _record_from_text(page, raw, printed, size, x0, block=0, line=ri,
+                                keep_space=True)
+        if rec:
+            out.append(rec)
+    return out
+
+
+def _ocr_toc_pages(ocr_pages):
+    """从 OCR 结果里找目录页（页面上有「目录」或「Contents」）。"""
+    out = []
+    for pno, items in sorted(ocr_pages.items()):
+        for it in items:
+            t = _strip_ws(it.get("text") or "").lower()
+            if t in OCR_TOC_WORDS:
+                out.append(pno)
+                break
+    return out
+
+
+def _parse_ocr_toc(ocr_pages, dpi):
+    """用 OCR 识别结果解析目录 -> 条目列表（与文本层解析同一套判定规则）。"""
+    pages = _ocr_toc_pages(ocr_pages)
+    if not pages:
+        return [], 0
+    recs = []
+    for pg in pages:
+        recs.extend(_ocr_records(pg, ocr_pages.get(pg, []), dpi))
+    recs = [r for r in recs if not _is_noise(r)]
+    recs = [r for r in recs if _strip_ws(r["name"]).lower() not in OCR_TOC_WORDS]
+    if not recs:
+        return [], 0
+    _classify_records(recs)
+    entries = _finalize_entries(recs)
+    # OCR 目录里没有页码的条目，只有已知分组词才留（其余是页眉/出版社字样等噪声）
+    entries = [e for e in entries
+               if not (e["kind"] == "group" and e["own_printed"] is None
+                       and e["name"] not in GROUP_WORDS)]
+    return entries, (max(pages) + 1 if pages else 0)
+
+
+def _ocr_page_lines(ocr_pages, page_count):
+    """OCR 结果 -> 每页的文本行列表（供页码定位用）。"""
+    lines = []
+    for i in range(page_count):
+        lines.append([_strip_ws(it.get("text") or "") for it in ocr_pages.get(i, [])])
+    return lines
+def _title_on_page(title, lines, flat=None, loose=False):
     """标题是否出现在该页。
 
     三种情况：整行命中；被逐字拆行渲染（如单元封面「第」「一」「单」「元」）
     → 整页拼接后命中；标题被折成两段 → 按顺序在两行里找到。
+    loose=True 时再放宽一档：标题被拆成多个词时，只要每个长词都出现在该页就算命中
+    （OCR 结果里「Unit 1」「Helping at home」常是分开的两行）。
     """
     if not title:
         return False
@@ -589,6 +722,11 @@ def _title_on_page(title, lines, flat=None):
         return True
     if flat and title in flat:
         return True
+    if loose:
+        low = re.sub(r"\s+", "", flat or "").lower()
+        toks = [re.sub(r"\s+", "", t).lower() for t in title.split() if len(t) >= 3]
+        if toks and all(t in low for t in toks):
+            return True
     n = len(title)
     for cut in (n // 2, max(1, n // 3)):
         if cut >= n:
@@ -612,28 +750,33 @@ def _title_on_page(title, lines, flat=None):
     return False
 
 
-def _locate(doc, entries, toc_end):
-    """把目录条目定位到正文页（0 基）。
-
-    主用「印刷页码 + 偏移量」：目录里的页码是印刷页码，与 PDF 页序差一个常数，
-    用中位数求出该偏移（排除书末索引造成的离群值），再逐条校验标题是否真在该页。
-    """
+def _pdf_page_lines(doc):
+    """PDF 文本层 -> 每页文本行（行内空白已去掉）。"""
     page_lines = []
     page_flat = []
     for i in range(doc.page_count):
         lines = [_strip_ws(l) for l in _page_lines(doc, i)]
         page_lines.append(lines)
         page_flat.append("".join(lines))
+    return page_lines, page_flat
+
+
+def _locate(page_lines, page_flat, entries, toc_end, loose=False):
+    """把目录条目定位到正文页（0 基）。
+
+    主用「印刷页码 + 偏移量」：目录里的页码是印刷页码，与 PDF 页序差一个常数，
+    用中位数求出该偏移（排除书末索引造成的离群值），再逐条校验标题是否真在该页。
+    """
     first = []
     for e in entries:
         hit = None
         if e["name"]:
-            for i in range(toc_end, doc.page_count):
-                if _title_on_page(e["name"], page_lines[i], page_flat[i]):
+            for i in range(toc_end, len(page_lines)):
+                if _title_on_page(e["name"], page_lines[i], page_flat[i], loose):
                     hit = i
                     break
         first.append(hit)
-    lim = int(doc.page_count * 0.85)
+    lim = int(len(page_lines) * 0.85)
     diffs = [first[i] - entries[i]["own_printed"]
              for i in range(len(entries))
              if first[i] is not None and entries[i]["own_printed"] is not None
@@ -645,16 +788,16 @@ def _locate(doc, entries, toc_end):
         cand = None
         if printed:
             c = printed + offset
-            if 0 <= c < doc.page_count:
+            if 0 <= c < len(page_lines):
                 if not e.get("verify"):
                     cand = c
-                elif _title_on_page(e["name"], page_lines[c], page_flat[c]):
+                elif _title_on_page(e["name"], page_lines[c], page_flat[c], loose):
                     cand = c
                 else:
                     for d in (1, -1, 2, -2, 3, -3, 4, -4):
                         c2 = c + d
-                        if (toc_end <= c2 < doc.page_count
-                                and _title_on_page(e["name"], page_lines[c2], page_flat[c2])):
+                        if (toc_end <= c2 < len(page_lines)
+                                and _title_on_page(e["name"], page_lines[c2], page_flat[c2], loose)):
                             cand = c2
                             break
         if cand is None:
@@ -676,7 +819,8 @@ def add_bookmarks(pdf_path):
         entries, toc_end = parse_toc(doc)
         if not entries:
             return {"ok": False, "note": "未找到可解析的目录页"}
-        resolved = _locate(doc, entries, toc_end)
+        page_lines, page_flat = _pdf_page_lines(doc)
+        resolved = _locate(page_lines, page_flat, entries, toc_end)
         toc = []
         prev = 1
         missing = 0
@@ -1096,6 +1240,20 @@ def cmd_doctor(args):
         rows.append(("PyMuPDF", "已安装（页数统计 / 图片合成可用）", True))
     except ImportError:
         rows.append(("PyMuPDF", "未安装（页数统计与图片合成会降级）", False))
+    try:
+        import importlib.util
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import ocr_engine
+        if importlib.util.find_spec("paddleocr") is not None:
+            rows.append(("本地 OCR", "可用（当前解释器已装 paddleocr）", True))
+        else:
+            py = ocr_engine.default_ocr_python()
+            if py:
+                rows.append(("本地 OCR", "可用（自动转交 %s）" % py, True))
+            else:
+                rows.append(("本地 OCR", "未安装 —— 图片版教材需要它（跑 install-ocr.ps1）", True))
+    except Exception as exc:
+        rows.append(("本地 OCR", "检测失败：%s" % exc, False))
     width = max(len(r[0]) for r in rows)
     bad = 0
     for name, val, good in rows:
@@ -1105,6 +1263,177 @@ def cmd_doctor(args):
     print("")
     print("全部通过。" if not bad else "%d 项需要留意。" % bad)
     return 0 if not bad else 1
+
+
+def _parse_page_spec(spec, count):
+    """页范围：'all' / '1-10' / '1,3,5'（1 基入参，0 基出参）。"""
+    spec = (spec or "all").strip().lower()
+    if spec in ("all", "*", ""):
+        return list(range(count))
+    out = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            try:
+                a, b = int(a), int(b)
+            except ValueError:
+                continue
+            out.extend(range(max(1, a) - 1, min(count, b)))
+        else:
+            try:
+                n = int(part)
+            except ValueError:
+                continue
+            if 1 <= n <= count:
+                out.append(n - 1)
+    return sorted(set(p for p in out if 0 <= p < count))
+
+
+def _ocr_pdf_pages(doc, engine, pages, dpi, progress):
+    """渲染 + 逐页 OCR，返回 {页号: [识别项]}。"""
+    import tempfile
+    tmp = os.path.join(tempfile.gettempdir(), "_smartedu_ocr_page.png")
+    out = {}
+    try:
+        for pno in pages:
+            pix = doc[pno].get_pixmap(dpi=dpi)
+            pix.save(tmp)
+            out[pno] = engine.recognize(tmp)
+            if progress:
+                sys.stdout.write(chr(13) + "    OCR %d/%d 页" % (len(out), len(pages)))
+                sys.stdout.flush()
+        if progress:
+            sys.stdout.write(chr(13) + chr(10))
+    finally:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+    return out
+
+
+def _write_ocr_text(path, ocr_pages, order):
+    with open(path, "w", encoding="utf-8") as fh:
+        for pno in order:
+            items = ocr_pages.get(pno) or []
+            fh.write("\n===== 第 %d 页 =====\n" % (pno + 1))
+            for it in items:
+                fh.write(it.get("text", "") + "\n")
+    return path
+
+
+def _write_searchable_pdf(src, dest, ocr_pages, dpi):
+    """把 OCR 文本以不可见文字层写回 PDF，使其可搜索、可复制。"""
+    import fitz
+    shutil.copy2(src, dest)
+    doc = fitz.open(dest)
+    scale = 72.0 / float(dpi)
+    n = 0
+    for pno, items in ocr_pages.items():
+        page = doc[pno]
+        for it in items:
+            box = it.get("box")
+            txt = (it.get("text") or "").strip()
+            if not box or not txt:
+                continue
+            x0, y0, x1, y1 = box
+            size = max(3.0, (y1 - y0) * scale * 0.85)
+            font = "china-s" if any("\u4e00" <= ch <= "\u9fff" for ch in txt) else "helv"
+            try:
+                page.insert_text(fitz.Point(x0 * scale, y1 * scale), txt,
+                                 fontname=font, fontsize=size, render_mode=3)
+                n += 1
+            except Exception:
+                pass
+    try:
+        doc.save(dest, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+    except Exception:
+        doc.save(dest, incremental=True)
+    doc.close()
+    return n
+
+
+def cmd_ocr(args):
+    """本地 OCR：图片版教材 -> 全文文本 / 可搜索 PDF / 章节书签。"""
+    path = os.path.abspath(args.pdf)
+    if not os.path.exists(path):
+        print("文件不存在：%s" % path, file=sys.stderr)
+        return 2
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ocr_engine
+    ocr_engine.reexec_if_needed()
+    try:
+        import fitz
+    except ImportError:
+        print("需要 PyMuPDF：pip install pymupdf", file=sys.stderr)
+        return 2
+    try:
+        engine = ocr_engine.make_engine(model=args.model, engine=args.engine,
+                                        prefer=args.backend)
+    except Exception as exc:
+        print("OCR 引擎不可用：%s" % exc, file=sys.stderr)
+        return 2
+    doc = fitz.open(path)
+    try:
+        pages = _parse_page_spec(args.pages, doc.page_count)
+        if not pages:
+            print("没有要处理的页：%s" % args.pages, file=sys.stderr)
+            return 2
+        print("OCR 引擎：%s（模型 %s / %s），共 %d 页"
+              % (engine.name, args.model, args.engine, len(pages)))
+        ocr_pages = _ocr_pdf_pages(doc, engine, pages, args.dpi, args.progress)
+    finally:
+        doc.close()
+    base = os.path.splitext(os.path.basename(path))[0]
+    out_dir = os.path.abspath(args.out) if args.out else os.path.dirname(path)
+    os.makedirs(out_dir, exist_ok=True)
+    done = []
+    if args.text:
+        dest = os.path.join(out_dir, safe_name(base + "_OCR全文.txt"))
+        _write_ocr_text(dest, ocr_pages, pages)
+        done.append(dest)
+    if args.searchable:
+        dest = os.path.join(out_dir, safe_name(base + "_可搜索.pdf"))
+        n = _write_searchable_pdf(path, dest, ocr_pages, args.dpi)
+        done.append("%s（%d 段文本）" % (dest, n))
+    if args.bookmarks:
+        entries, toc_end = _parse_ocr_toc(ocr_pages, args.dpi)
+        if not entries:
+            print("OCR 结果里没找到目录页，无法生成书签。")
+        else:
+            doc = fitz.open(path)
+            try:
+                page_lines = _ocr_page_lines(ocr_pages, doc.page_count)
+                page_flat = ["".join(l) for l in page_lines]
+                resolved = _locate(page_lines, page_flat, entries, toc_end, loose=True)
+                toc = []
+                prev = 1
+                for e, pg in zip(entries, resolved):
+                    if pg is None:
+                        continue
+                    lv = min(e.get("level", 3), prev + 1)
+                    toc.append([lv, e["label"], pg + 1])
+                    prev = lv
+                if toc:
+                    doc.set_toc(toc)
+                    dest = os.path.join(out_dir, safe_name(base + "_带书签.pdf"))
+                    doc.save(dest)
+                    doc.close()
+                    done.append("%s（%d 个书签）" % (dest, len(toc)))
+                else:
+                    doc.close()
+                    print("目录条目未能定位到正文页。")
+            except Exception:
+                doc.close()
+                raise
+    if not done:
+        print("没指定任何输出（--text / --searchable / --bookmarks）。")
+    for d in done:
+        print("  " + d)
+    return 0
 
 
 def cmd_bookmarks(args):
@@ -1165,6 +1494,23 @@ def main():
     dp.add_argument("--no-bookmarks", dest="bookmarks", action="store_false",
                     help="不加章节书签（默认加）")
     dp.set_defaults(func=cmd_download, progress=True, bookmarks=True)
+
+    op = sub.add_parser("ocr", help="本地 OCR：图片版教材 -> 文本/可搜索 PDF/章节书签")
+    op.add_argument("pdf", help="教材 PDF 路径")
+    op.add_argument("--out", default="", help="输出目录（默认与 PDF 同目录）")
+    op.add_argument("--pages", default="all", help="页范围：all / 1-10 / 1,3,5（1 基）")
+    op.add_argument("--dpi", type=int, default=150, help="渲染 DPI，默认 150")
+    op.add_argument("--model", default="medium", choices=["tiny", "small", "medium"],
+                    help="PP-OCRv6 档位：medium 最准，small 快 3 倍，tiny 最快")
+    op.add_argument("--engine", default="onnxruntime", choices=["onnxruntime", "paddle"],
+                    help="推理引擎；onnxruntime 在 CPU 上快约 9 倍")
+    op.add_argument("--backend", default="auto", choices=["auto", "paddle", "rapid"],
+                    help="OCR 后端：paddle（PaddleOCR 官方）/ rapid（RapidOCR 轻量）")
+    op.add_argument("--text", action="store_true", help="输出全文文本")
+    op.add_argument("--searchable", action="store_true", help="输出带隐藏文本层的可搜索 PDF")
+    op.add_argument("--bookmarks", action="store_true", help="用 OCR 目录生成章节书签")
+    op.add_argument("--no-progress", dest="progress", action="store_false")
+    op.set_defaults(func=cmd_ocr, progress=True)
 
     bp = sub.add_parser("bookmarks", help="给已下载的教材 PDF 加章节书签")
     bp.add_argument("pdf", help="PDF 文件路径")

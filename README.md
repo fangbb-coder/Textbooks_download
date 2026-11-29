@@ -16,6 +16,7 @@
 - [各 AI Agent 适配](#各-ai-agent-适配)
 - [使用方式](#使用方式)
 - [章节书签](#章节书签)
+- [图片版教材的本地 OCR](#图片版教材的本地-ocr)
 - [工作原理](#工作原理)
 - [已知限制](#已知限制)
 - [目录结构](#目录结构)
@@ -58,6 +59,7 @@ macOS / Linux 把 `python` 换成 `python3`；Windows 下 `py` 也可以。
 | 本地缓存 | 教材索引缓存在 `%LOCALAPPDATA%/smartedu-cache`（Linux/macOS 为 `~/.cache/smartedu-download`），24 小时自动刷新；`SMARTEDU_CACHE` 可改位置 |
 | 断点续传 | 大文件被截断会自动用 HTTP Range 续传，完成后才落盘，中断留下 `.part` 残留下次继续 |
 | 章节书签 | 下载后自动解析教材目录页并写成 PDF outline，阅读器左侧目录树直接跳课文；`--no-bookmarks` 可关闭 |
+| 本地 OCR | 图片版教材（无文本层）本地 OCR：PaddleOCR 官方上游 3.7.0，纯 CPU，出全文文本 / 章节书签 / 可搜索 PDF |
 | 环境自检 | `doctor` 子命令一次报出缓存、索引、接口可达性、PyMuPDF 状态 |
 | 零依赖 | 纯 Python 标准库；合成 PDF 时可选 PyMuPDF / Pillow（都没有会自动降级） |
 
@@ -206,6 +208,36 @@ python scripts/smartedu.py info <contentId>
 ```bash
 python scripts/smartedu.py bookmarks "./教学资料/某教材.pdf"
 ```
+
+---
+
+## 图片版教材的本地 OCR
+
+平台的**源 PDF 需登录**时，只能下到「页面图合成版」——没有文本层，搜不了、复制不了、也没有书签。
+`ocr` 子命令用**本地** OCR 把它补成可用文本（数据不出本机，不调云 API）。
+
+```bash
+python skills/smartedu-download/scripts/smartedu.py ocr "./教学资料/某图片版教材.pdf" \
+  --text --bookmarks --out "./教学资料"
+```
+
+| 项 | 说明 |
+|---|---|
+| 引擎 | **PaddleOCR 官方上游 v3.7.0**（Apache-2.0），默认模型 PP-OCRv6_medium（单模型覆盖 50 种语言） |
+| 运行设备 | **纯 CPU**；引擎用 `onnxruntime` + `CPUExecutionProvider`（上游文档支持的 CPU 引擎，比飞桨静态图快约 9 倍） |
+| 实测速度 | 16 核 CPU / 150 DPI：medium 约 4–10 秒/页（整本 94 页实测约 15 分钟），small 约 1.3 秒/页 |
+| 模型来源 | 默认百度 BOS（国内直连，不用梯子），首次运行自动下载约 60MB，缓存在 `~/.paddlex/official_models` |
+| 安装 | `skills/smartedu-download/scripts/install-ocr.ps1`（Windows）/ `install-ocr.sh`（macOS/Linux），装到独立虚拟环境 |
+
+产出三种东西：
+
+- `--text` 全文文本（按页分节）；
+- `--bookmarks` 用 OCR 出来的目录页生成章节书签——**图片版教材也有目录树**；
+- `--searchable` 额外产出一份带隐藏文本层的可搜索 PDF（原图不动，可选中可搜索）。
+
+限制：生成书签要**整本 OCR**（要靠正文页校验才能把目录条目定位到正文），94 页实测约 15 分钟；
+OCR 有个别错字（封面艺术字、页脚水印最明显）。**small 档不要用来生成书签**——实测会漏页码。
+细节见 `skills/smartedu-download/references/ocr.md`。
 
 ---
 

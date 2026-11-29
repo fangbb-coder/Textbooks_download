@@ -125,6 +125,7 @@ macOS / Linux 用 `python3` 与正斜杠路径即可，脚本本身跨平台。
 | `search` | 检索。`--stage/--grade/--subject/--version/--publisher/--volume/--q` 可任意组合，`--json` 输出机器可读结果，`--limit N` 控制条数 |
 | `download` | 下载。`--out` 目录、`--all` 全部命中、`--id` 指定 contentId 或**详情页 URL**、`--dry-run` 只打印直链 |
 | `bookmarks <pdf>` | 给已下载的 PDF 补加章节书签（下载时已自动加过，通常不需要再跑） |
+| `ocr <pdf>` | 本地 OCR 处理图片版教材：`--text` 全文文本、`--bookmarks` 章节书签、`--searchable` 可搜索 PDF |
 | `info <contentId\|URL>` | 单本详情：状态、标签、PDF 直链 |
 | `doctor` | 环境自检：Python 版本 / 缓存目录可写 / 索引条数 / 接口可达 / PyMuPDF 是否安装 |
 
@@ -161,12 +162,33 @@ macOS / Linux 用 `python3` 与正斜杠路径即可，脚本本身跨平台。
 - 书签失败**不会中断下载**，只输出警告；可事后用 `bookmarks <pdf>` 重试。
 - 重复对同一文件执行会再次增量追加，文件体积会缓慢变大，页数与内容不变。
 
+## 图片版教材：本地 OCR
+
+平台的源 PDF 需登录时，只能下到**页面图合成版**（无文本层）：搜不了、复制不了、也没有书签。
+这时用本地 OCR 把它补成可用文本。
+
+```powershell
+python "$SKILL\scripts\smartedu.py" ocr "<教材.pdf>" --text --bookmarks --out "<目录>"
+```
+
+- 需先装一次 OCR 依赖（独立虚拟环境，不污染系统 Python）：`powershell "$SKILL\scripts\install-ocr.ps1"`（Windows）/ `bash "$SKILL/scripts/install-ocr.sh"`（macOS/Linux）；
+- 引擎是 **PaddleOCR 官方上游 3.7.0**（Apache-2.0），纯 CPU 推理；
+  模型源默认走百度 BOS（国内直连，不用梯子），首次运行自动下载约 60MB；
+- `--text` 出全文文本；`--bookmarks` 用 OCR 出来的目录页生成章节书签（图片版也有目录树）；
+  `--searchable` 额外产出带隐藏文本层的可搜索 PDF；
+- **生成书签要整本 OCR**（要靠正文页校验才能定位），一本 94 页实测约 15 分钟；
+  只要全文可以只 OCR 需要的页（`--pages 1-20`）；
+- **不要用 `--model small` 生成书签**：实测它会漏页码、还把页码粘进标题；正文识别用 small 没问题；
+- OCR 会有个别错字（封面艺术字、页脚水印最明显），重要数字请人工核对。
+
+细节见 `references/ocr.md`。
+
 ## 失败处理
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 检索 0 条 | 版本名写法不一致（如平台写「人教版」，用户说「人教」） | 去掉 `--version` 放宽一档再查，用标题/年级/册次定位 |
-| 下载 401 / 403 | 该书的**源 PDF** 在公开 CDN 上没有副本（网页端需登录才可看），但**页面图**是公开的 | 脚本会自动兜底：下载全部页面图并合成 A4 PDF，输出会标注「页面图合成版（无文本层）」。要带文本层的原版，就用浏览器打开 `detailUrl` 登录后手动下载 |
+| 下载 401 / 403 | 该书的**源 PDF** 在公开 CDN 上没有副本（网页端需登录才可看），但**页面图**是公开的 | 脚本会自动兜底：下载全部页面图并合成 A4 PDF，输出会标注「页面图合成版（无文本层）」。要带文本层的原版，就用浏览器打开 `detailUrl` 登录后手动下载；或者跑 `ocr` 子命令本地 OCR 补出文本层与书签 |
 | 下载 403 / 连接超时 | 平台 WAF 拦截或网络问题 | 用 `info` 拿直链，在浏览器里打开；或稍后重试 |
 | 资源无 PDF | 该条目是视频/音频类资源 | 明确告知用户本技能只覆盖电子教材 PDF |
 
