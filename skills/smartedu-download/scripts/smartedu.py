@@ -194,7 +194,8 @@ def download_with_resume(url, dest, timeout=180, progress=True):
                         sys.stdout.flush()
             if progress:
                 sys.stdout.write(chr(13) + chr(10))
-            if total and done >= total:
+            # 无 Content-Length（分块传输）时无法判断是否收满，按读完即完成处理
+            if (not total) or done >= total:
                 os.replace(part, dest)
                 return done
         # 未收满 → 下一轮用 Range 续传
