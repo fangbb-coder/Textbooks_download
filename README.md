@@ -241,6 +241,32 @@ OCR 有个别错字（封面艺术字、页脚水印最明显）。**small 档�
 
 ---
 
+## 回归门禁
+
+改动脚本后跑一遍（退出码非 0 = 有回归）：
+
+```bash
+python tests/test_smartedu.py
+```
+
+断言写的是「结构对不对」而不是「有没有崩」，覆盖页范围解析、文件名安全化、检索过滤、
+OCR 行聚合与页码拆分、标题定位、CLI 边界（非 PDF / 加密 PDF / 非法 DPI / 空输出）、
+下载完整性（截断响应不得当成成功）、OCR 并发临时文件唯一性。
+
+自带样本目录时还会跑真实教材的书书签回归：
+
+```bash
+SMARTEDU_BOOK_DIR=/path/to/教学资料 python tests/test_smartedu.py
+```
+
+变异自检（把某条断言的期望翻转，确认门禁确实会红）：
+
+```bash
+MUTATE=dl/trunc-rejected python tests/test_smartedu.py
+```
+
+---
+
 ## 工作原理
 
 三个公开只读接口，全部免鉴权：

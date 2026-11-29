@@ -62,9 +62,19 @@ foreach ($t in $plan) {
     continue
   }
   New-Item -ItemType Directory -Force -Path $t.Path | Out-Null
-  Get-ChildItem -LiteralPath $Source -Force | Where-Object { $_.Name -ne '__pycache__' } | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination $t.Path -Recurse -Force
-  }
+  # 逐文件复制并跳过 __pycache__（顶层过滤会漏掉 scripts\__pycache__）
+  $srcRoot = (Resolve-Path -LiteralPath $Source).Path
+  Get-ChildItem -LiteralPath $Source -Recurse -Force -File |
+    Where-Object { $_.FullName -notmatch '[\\/]__pycache__[\\/]' } |
+    ForEach-Object {
+      $rel = $_.FullName.Substring($srcRoot.Length).TrimStart([char[]]'\\/')
+      $dstFile = Join-Path $t.Path $rel
+      $dstDir = Split-Path -Parent $dstFile
+      if (-not (Test-Path -LiteralPath $dstDir)) {
+        New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+      }
+      Copy-Item -LiteralPath $_.FullName -Destination $dstFile -Force
+    }
   Write-Host ("[完成] {0} -> {1}" -f $t.Name, $t.Path) -ForegroundColor Green
 }
 

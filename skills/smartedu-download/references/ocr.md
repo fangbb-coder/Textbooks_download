@@ -74,7 +74,7 @@ python skills/smartedu-download/scripts/smartedu.py ocr <教材.pdf> --text --bo
 | `--model` | `medium`（默认）/ `small` / `tiny` |
 | `--engine` | `onnxruntime`（默认）/ `paddle` |
 | `--backend` | `auto` / `paddle` / `rapid` |
-| `--dpi` | 渲染 DPI，默认 150 |
+| `--dpi` | 渲染 DPI，默认 150（有效范围 36-600，越界报错退出） |
 | `--out` | 输出目录，默认与 PDF 同目录 |
 
 ## 目录解析怎么做的
@@ -102,6 +102,8 @@ OCR 出来的只有「文字 + 坐标」，没有 PDF 的 span/字号信息，�
   页脚水印也常出错（「个人学习」→ 「个大学习」）。
 - 不可见文本层是按坐标近似还原的，字号是估算值——搜索没问题，逐字复制可能与原排版有出入。
 - 首次运行会下载模型（PP-OCRv6_medium 约 60MB），缓存在 `~/.paddlex/official_models`。
+- 输入校验：不是 PDF 的文件直接报错退出（PyMuPDF 会把纯文本当文档打开，不拦会产出假结果）；
+  `--dpi` 越界（<36 或 >600）直接报错——`--dpi 1` 实际只渲染出 9×12 像素，OCR 结果是噪声但命令会「成功」。
 
 ## 实测验收（2026-11-29）
 

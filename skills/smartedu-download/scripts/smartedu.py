@@ -161,9 +161,25 @@ def extract_content_id(value):
     return None
 
 
+def _pdf_complete(path):
+    """PDF 完整性粗判：正常 PDF 结尾有 %%EOF。"""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - 8192))
+            return b"%%EOF" in fh.read()
+    except Exception:
+        return False
+
+
 def download_with_resume(url, dest, timeout=180, progress=True):
-    """带 Range 断点续传的下载；大文件被截断时自动续传，完成后才落到 dest。"""
+    """带 Range 断点续传的下载；大文件被截断时自动续传，完成后才落到 dest。
+
+    PDF 额外做尾部 %%EOF 完整性校验：服务器返回 206 但不给 Content-Length 时，
+    光看字节数无法判断是否收满，靠完整性校验兜住，不把截断文件当成功。
+    """
     part = dest + ".part"
+    is_pdf = dest.lower().endswith(".pdf")
     for attempt in range(6):
         have = os.path.getsize(part) if os.path.exists(part) else 0
         headers = dict(HEADERS)
@@ -179,10 +195,19 @@ def download_with_resume(url, dest, timeout=180, progress=True):
         with resp:
             status = getattr(resp, "status", 200)
             clen = int(resp.headers.get("Content-Length") or 0)
+            total = None
             if have and status == 206:
-                mode, done, total = "ab", have, have + clen
+                mode, done = "ab", have
+                # 206 的总长度优先从 Content-Range 取，其次才用 Content-Length
+                m = re.search(r"/(\d+)\s*$", resp.headers.get("Content-Range") or "")
+                if m:
+                    total = int(m.group(1))
+                elif clen:
+                    total = have + clen
             else:
-                mode, done, total = "wb", 0, clen
+                mode, done = "wb", 0
+                if clen:
+                    total = clen
             with open(part, mode) as out:
                 while True:
                     chunk = resp.read(262144)
@@ -196,12 +221,14 @@ def download_with_resume(url, dest, timeout=180, progress=True):
                         sys.stdout.flush()
             if progress:
                 sys.stdout.write(chr(13) + chr(10))
-            # 无 Content-Length（分块传输）时无法判断是否收满，按读完即完成处理
-            if (not total) or done >= total:
-                os.replace(part, dest)
-                return done
-        # 未收满 → 下一轮用 Range 续传
-        time.sleep(1)
+            if total is not None and done < total:
+                time.sleep(1)
+                continue           # 未收满 → 下一轮用 Range 续传
+            if is_pdf and not _pdf_complete(part):
+                time.sleep(1)
+                continue           # 截断的响应 → 不落盘，重试
+            os.replace(part, dest)
+            return done
     raise RuntimeError("下载未完成且续传失败")
 
 
@@ -812,9 +839,21 @@ def add_bookmarks(pdf_path):
         import fitz
     except ImportError:
         return {"ok": False, "note": "未安装 PyMuPDF，无法加书签"}
-    doc = fitz.open(pdf_path)
     try:
-        if not any((doc[i].get_text() or "").strip() for i in range(min(6, doc.page_count))):
+        doc = fitz.open(pdf_path)
+    except Exception as exc:
+        return {"ok": False, "note": "无法打开 PDF：%s" % exc}
+    try:
+        if getattr(doc, "needs_pass", False):
+            return {"ok": False, "note": "该 PDF 已加密，需要密码才能读取"}
+        if not getattr(doc, "is_pdf", True):
+            return {"ok": False, "note": "该文件不是 PDF，无法解析目录"}
+        try:
+            has_text = any((doc[i].get_text() or "").strip()
+                           for i in range(min(6, doc.page_count)))
+        except Exception as exc:
+            return {"ok": False, "note": "无法读取 PDF 内容：%s" % exc}
+        if not has_text:
             return {"ok": False, "note": "该 PDF 无文字层（图片版），无法解析目录"}
         entries, toc_end = parse_toc(doc)
         if not entries:
@@ -834,10 +873,25 @@ def add_bookmarks(pdf_path):
         if not toc:
             return {"ok": False, "note": "目录条目未能定位到正文页"}
         doc.set_toc(toc)
+        saved = False
         try:
             doc.save(pdf_path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+            saved = True
         except Exception:
-            doc.save(pdf_path, incremental=True)
+            pass
+        if not saved:
+            # 增量保存失败（xref 损坏等）：退化为整份重写，再原子替换
+            tmp = pdf_path + ".rewrite.tmp"
+            try:
+                doc.save(tmp, garbage=3, deflate=True)
+            except Exception:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                raise
+            doc.close()
+            os.replace(tmp, pdf_path)
         return {"ok": True, "count": len(toc), "levels": sorted({t[0] for t in toc}),
                 "missing": missing, "note": "已写入 %d 个书签" % len(toc)}
     finally:
@@ -901,7 +955,7 @@ def cmd_search(args):
     records, _ = load_index(refresh=args.refresh)
     rows = [row_of(r) for r in records if matches(r, args)]
     rows.sort(key=lambda r: (r["stage"], r["grade"], r["subject"], r["version"], r["title"]))
-    if args.limit:
+    if args.limit and args.limit > 0:
         rows = rows[:args.limit]
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
@@ -1035,7 +1089,7 @@ def meta_requirements(detail):
 
 
 def safe_name(name, maxlen=120):
-    name = re.sub(r"^(\d)\1{6,}_", "", name)
+    # 前导数字（ISBN 等）刻意保留，便于回溯是哪一本；这里只做非法字符与空白清理
     name = re.sub(r'[<>:"/\\|?*]', "_", name)
     name = re.sub(r"[（(）)]", "_", name)
     name = re.sub(r"[：:]", "_", name)
@@ -1185,7 +1239,11 @@ def cmd_info(args):
     if not cid:
         print("无法解析 contentId：支持 UUID，或 basic.smartedu.cn 的详情页 URL", file=sys.stderr)
         return 2
-    detail = fetch_detail(cid)
+    try:
+        detail = fetch_detail(cid)
+    except Exception as exc:
+        print("查询失败：%s" % exc, file=sys.stderr)
+        return 2
     pages, size = meta_requirements(detail)
     row = {
         "contentId": args.content_id,
@@ -1251,15 +1309,20 @@ def cmd_doctor(args):
             if py:
                 rows.append(("本地 OCR", "可用（自动转交 %s）" % py, True))
             else:
-                rows.append(("本地 OCR", "未安装 —— 图片版教材需要它（跑 install-ocr.ps1）", True))
+                rows.append(("本地 OCR", "未安装 —— 图片版教材需要它（跑技能目录下的 scripts/install-ocr.ps1）", None))
     except Exception as exc:
         rows.append(("本地 OCR", "检测失败：%s" % exc, False))
     width = max(len(r[0]) for r in rows)
     bad = 0
     for name, val, good in rows:
-        if not good:
+        if good is None:
+            mark = "-- "          # 可选项：不算失败，但也不能显示 OK
+        elif good:
+            mark = "OK "
+        else:
+            mark = "!! "
             bad += 1
-        print("[%s] %-*s  %s" % ("OK " if good else "!! ", width, name, val))
+        print("[%s] %-*s  %s" % (mark, width, name, val))
     print("")
     print("全部通过。" if not bad else "%d 项需要留意。" % bad)
     return 0 if not bad else 1
@@ -1295,7 +1358,9 @@ def _parse_page_spec(spec, count):
 def _ocr_pdf_pages(doc, engine, pages, dpi, progress):
     """渲染 + 逐页 OCR，返回 {页号: [识别项]}。"""
     import tempfile
-    tmp = os.path.join(tempfile.gettempdir(), "_smartedu_ocr_page.png")
+    # 每次调用用独立临时文件：并发跑两个 OCR 时共用固定名会互相覆盖/删除
+    fd, tmp = tempfile.mkstemp(prefix="smartedu_ocr_", suffix=".png")
+    os.close(fd)
     out = {}
     try:
         for pno in pages:
@@ -1362,21 +1427,37 @@ def cmd_ocr(args):
     if not os.path.exists(path):
         print("文件不存在：%s" % path, file=sys.stderr)
         return 2
+    try:
+        dpi = int(args.dpi)
+    except (TypeError, ValueError):
+        dpi = 0
+    if not (36 <= dpi <= 600):
+        print("--dpi 需在 36-600 之间（当前 %s）" % args.dpi, file=sys.stderr)
+        return 2
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ocr_engine
-    ocr_engine.reexec_if_needed()
+    ocr_engine.reexec_if_needed(__file__)
     try:
         import fitz
     except ImportError:
         print("需要 PyMuPDF：pip install pymupdf", file=sys.stderr)
         return 2
     try:
+        doc = fitz.open(path)
+    except Exception as exc:
+        print("无法打开文件：%s" % exc, file=sys.stderr)
+        return 2
+    if not getattr(doc, "is_pdf", True):
+        doc.close()
+        print("输入不是 PDF 文件：%s" % path, file=sys.stderr)
+        return 2
+    try:
         engine = ocr_engine.make_engine(model=args.model, engine=args.engine,
                                         prefer=args.backend)
     except Exception as exc:
+        doc.close()
         print("OCR 引擎不可用：%s" % exc, file=sys.stderr)
         return 2
-    doc = fitz.open(path)
     try:
         pages = _parse_page_spec(args.pages, doc.page_count)
         if not pages:
@@ -1430,7 +1511,8 @@ def cmd_ocr(args):
                 doc.close()
                 raise
     if not done:
-        print("没指定任何输出（--text / --searchable / --bookmarks）。")
+        print("没指定任何输出（--text / --searchable / --bookmarks）。", file=sys.stderr)
+        return 2
     for d in done:
         print("  " + d)
     return 0

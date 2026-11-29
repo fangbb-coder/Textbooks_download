@@ -70,10 +70,12 @@ def default_ocr_python():
     return None
 
 
-def reexec_if_needed():
+def reexec_if_needed(script=None):
     """当前解释器没有 paddleocr 时，转交给装了依赖的解释器执行同一脚本。
 
     用 subprocess 而不是 os.execve——后者在 Windows 上会触发访问冲突（0xC0000005）。
+    script 是要重跑的入口脚本；不传时退回 sys.argv[0]。被当库导入时必须显式传，
+    否则会把宿主脚本整个重跑一遍。
     """
     if os.environ.get("SMARTEDU_OCR_REEXEC"):
         return
@@ -85,7 +87,7 @@ def reexec_if_needed():
         return
     env = dict(os.environ)
     env["SMARTEDU_OCR_REEXEC"] = "1"
-    script = os.path.abspath(sys.argv[0])
+    script = os.path.abspath(script or sys.argv[0])
     import subprocess
     print("当前解释器没有 OCR 依赖，转交到 %s 执行 ..." % py)
     try:
