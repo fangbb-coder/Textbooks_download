@@ -121,11 +121,19 @@ macOS / Linux 用 `python3` 与正斜杠路径即可，脚本本身跨平台。
 
 | 命令 | 用途 |
 |---|---|
-| `search` | 检索。`--stage/--grade/--subject/--version/--volume/--q` 可任意组合，`--json` 输出机器可读结果，`--limit N` 控制条数 |
-| `download` | 下载。`--out` 目录、`--all` 全部命中、`--id` 指定 contentId、`--dry-run` 只打印直链 |
-| `info <contentId>` | 单本详情：状态、标签、PDF 直链 |
+| `search` | 检索。`--stage/--grade/--subject/--version/--publisher/--volume/--q` 可任意组合，`--json` 输出机器可读结果，`--limit N` 控制条数 |
+| `download` | 下载。`--out` 目录、`--all` 全部命中、`--id` 指定 contentId 或**详情页 URL**、`--dry-run` 只打印直链 |
+| `info <contentId\|URL>` | 单本详情：状态、标签、PDF 直链 |
+| `doctor` | 环境自检：Python 版本 / 缓存目录可写 / 索引条数 / 接口可达 / PyMuPDF 是否安装 |
 
-全平台索引（学段/年级/学科/版本/册次）已缓存在 `%LOCALAPPDATA%\smartedu-cache`，24 小时自动刷新一次；加 `--refresh` 强制更新。
+全平台索引（学段/年级/学科/版本/册次）已缓存在 `%LOCALAPPDATA%\smartedu-cache`（Linux/macOS 为 `~/.cache/smartedu-download`），24 小时自动刷新一次；加 `--refresh` 强制更新；用环境变量 `SMARTEDU_CACHE` 可改缓存位置。
+
+**其它行为：**
+
+- `--id` 可直接粘平台详情页 URL，会自动从中解析 contentId。
+- `--publisher` 按出版社过滤（标签里的「版本」不含出版社，很多老师只记得出版社名）。
+- 下载带 **Range 断点续传**：大文件被截断会自动续传，完成后才落盘，中断留下 `.part` 残留，下次继续。
+- 排障先跑 `doctor`，它会一次报出缓存、索引、接口、依赖的状态。
 
 ## 失败处理
 

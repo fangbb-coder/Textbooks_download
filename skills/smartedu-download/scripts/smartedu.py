@@ -32,9 +32,20 @@ VERSION_URL = ("https://s-file-1.ykt.cbern.com.cn/zxx/ndrs/resources/"
                "tch_material/version/data_version.json")
 DETAIL_URL = ("https://s-file-{host}.ykt.cbern.com.cn/zxx/ndrv2/resources/"
               "tch_material/details/{cid}.json")
-CACHE_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
-                          "smartedu-cache")
 CACHE_TTL = 24 * 3600
+SAMPLE_ID = "654e3d1e-c995-4340-81c5-abd7881d835b"
+
+
+def cache_dir():
+    """缓存目录：Windows 用 %LOCALAPPDATA%，POSIX 用 ~/.cache；可用 SMARTEDU_CACHE 覆盖。"""
+    override = os.environ.get("SMARTEDU_CACHE")
+    if override:
+        return override
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "smartedu-cache")
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "smartedu-download")
 
 TAG_DIMS = {
     "zxxxd": "学段",
@@ -52,12 +63,12 @@ def http_get(url, timeout=90):
 
 
 def cache_file(name):
-    return os.path.join(CACHE_DIR, name)
+    return os.path.join(cache_dir(), name)
 
 
 def load_index(refresh=False):
     """拉取教材总索引，带本地缓存。返回 (records, meta)。"""
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    os.makedirs(cache_dir(), exist_ok=True)
     ver = json.loads(http_get(VERSION_URL).decode("utf-8"))
     parts = [u.strip() for u in ver.get("urls", "").split(",") if u.strip()]
     meta_path = cache_file("index_meta.json")
@@ -131,6 +142,66 @@ def size_mb(rec):
         return 0.0
 
 
+def human_bytes(n):
+    return "%.1fMB" % (n / 1048576.0)
+
+
+def extract_content_id(value):
+    """接受 contentId 或 basic.smartedu.cn 详情页 URL。"""
+    if not value:
+        return None
+    value = value.strip()
+    m = re.search(r"contentId=([0-9a-fA-F-]{36})", value)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[0-9a-fA-F-]{36}", value):
+        return value
+    return None
+
+
+def download_with_resume(url, dest, timeout=180, progress=True):
+    """带 Range 断点续传的下载；大文件被截断时自动续传，完成后才落到 dest。"""
+    part = dest + ".part"
+    for attempt in range(6):
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        headers = dict(HEADERS)
+        if have:
+            headers["Range"] = "bytes=%d-" % have
+        try:
+            resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout)
+        except Exception:
+            if attempt == 5:
+                raise
+            time.sleep(1)
+            continue
+        with resp:
+            status = getattr(resp, "status", 200)
+            clen = int(resp.headers.get("Content-Length") or 0)
+            if have and status == 206:
+                mode, done, total = "ab", have, have + clen
+            else:
+                mode, done, total = "wb", 0, clen
+            with open(part, mode) as out:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    done += len(chunk)
+                    if total and progress:
+                        sys.stdout.write(chr(13) + "    %5.1f%%  %s/%s" % (
+                            done * 100.0 / total, human_bytes(done), human_bytes(total)))
+                        sys.stdout.flush()
+            if progress:
+                sys.stdout.write(chr(13) + chr(10))
+            if total and done >= total:
+                os.replace(part, dest)
+                return done
+        # 未收满 → 下一轮用 Range 续传
+        time.sleep(1)
+    raise RuntimeError("下载未完成且续传失败")
+
+
 def matches(rec, args):
     tg = tags_of(rec)
     title = title_of(rec)
@@ -143,6 +214,8 @@ def matches(rec, args):
     if args.subject and args.subject not in (tg.get("学科") or ""):
         return False
     if args.version and args.version not in (tg.get("版本") or ""):
+        return False
+    if getattr(args, "publisher", None) and args.publisher not in publisher_of(rec):
         return False
     if args.q and args.q not in title:
         return False
@@ -364,24 +437,9 @@ def download_one(content_id, out_dir, args):
     for url in urls:
         quoted = urllib.parse.quote(url, safe=":/?&=%")
         try:
-            req = urllib.request.Request(quoted, headers=HEADERS)
-            with urllib.request.urlopen(req, timeout=args.timeout) as resp:
-                total = int(resp.headers.get("Content-Length") or 0)
-                fname = os.path.basename(urllib.parse.unquote(url.split("?")[0]))
-                dest = os.path.join(out_dir, safe_name(fname))
-                got = 0
-                with open(dest, "wb") as out:
-                    while True:
-                        chunk = resp.read(262144)
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                        got += len(chunk)
-                        if total and args.progress:
-                            sys.stdout.write(chr(13) + "    %5.1f%%" % (got * 100.0 / total))
-                            sys.stdout.flush()
-                if args.progress:
-                    sys.stdout.write(chr(13) + chr(10))
+            fname = os.path.basename(urllib.parse.unquote(url.split("?")[0]))
+            dest = os.path.join(out_dir, safe_name(fname))
+            download_with_resume(quoted, dest, args.timeout, args.progress)
             with open(dest, "rb") as fh:
                 magic = fh.read(5)
             if magic[:4] != b"%PDF":
@@ -426,7 +484,11 @@ def download_one(content_id, out_dir, args):
 
 def cmd_download(args):
     if args.content_id:
-        targets = [args.content_id]
+        cid = extract_content_id(args.content_id)
+        if not cid:
+            print("无法解析 contentId：支持 UUID，或 basic.smartedu.cn 的详情页 URL", file=sys.stderr)
+            return 2
+        targets = [cid]
     else:
         records, _ = load_index(refresh=args.refresh)
         targets = [r.get("id") for r in records if matches(r, args)]
@@ -463,7 +525,11 @@ def cmd_download(args):
 
 
 def cmd_info(args):
-    detail = fetch_detail(args.content_id)
+    cid = extract_content_id(args.content_id)
+    if not cid:
+        print("无法解析 contentId：支持 UUID，或 basic.smartedu.cn 的详情页 URL", file=sys.stderr)
+        return 2
+    detail = fetch_detail(cid)
     pages, size = meta_requirements(detail)
     row = {
         "contentId": args.content_id,
@@ -487,6 +553,48 @@ def cmd_info(args):
     return 0
 
 
+def cmd_doctor(args):
+    """环境自检：Python / 缓存目录 / 索引 / 网络 / 可选依赖。"""
+    rows = []
+    rows.append(("Python 版本", "%d.%d.%d" % sys.version_info[:3], sys.version_info[:2] >= (3, 7)))
+    cdir = cache_dir()
+    try:
+        os.makedirs(cdir, exist_ok=True)
+        probe = os.path.join(cdir, ".probe")
+        with open(probe, "w") as fh:
+            fh.write("x")
+        os.remove(probe)
+        rows.append(("缓存目录", cdir, True))
+    except Exception as exc:
+        rows.append(("缓存目录", "%s（%s）" % (cdir, exc), False))
+    try:
+        records, _ = load_index()
+        rows.append(("教材索引", "%d 条记录（缓存 24h）" % len(records), len(records) > 0))
+    except Exception as exc:
+        rows.append(("教材索引", "拉取失败：%s" % exc, False))
+    for name, url in (("索引接口", VERSION_URL),
+                      ("详情接口", DETAIL_URL.format(host="1", cid=SAMPLE_ID))):
+        try:
+            http_get(url, timeout=30)
+            rows.append((name, "可访问", True))
+        except Exception as exc:
+            rows.append((name, "不可访问：%s" % exc, False))
+    try:
+        import fitz  # noqa: F401
+        rows.append(("PyMuPDF", "已安装（页数统计 / 图片合成可用）", True))
+    except ImportError:
+        rows.append(("PyMuPDF", "未安装（页数统计与图片合成会降级）", False))
+    width = max(len(r[0]) for r in rows)
+    bad = 0
+    for name, val, good in rows:
+        if not good:
+            bad += 1
+        print("[%s] %-*s  %s" % ("OK " if good else "!! ", width, name, val))
+    print("")
+    print("全部通过。" if not bad else "%d 项需要留意。" % bad)
+    return 0 if not bad else 1
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="国家中小学智慧教育平台教材检索与下载")
@@ -497,6 +605,7 @@ def main():
         p.add_argument("--grade", help="年级，如 四年级")
         p.add_argument("--subject", help="学科，如 数学/语文/英语")
         p.add_argument("--version", help="版本，如 人教版/统编版")
+        p.add_argument("--publisher", help="出版社，如 人民教育出版社")
         p.add_argument("--volume", help="册次，如 上册/下册")
         p.add_argument("--q", help="标题关键词")
         p.add_argument("--refresh", action="store_true", help="强制刷新索引缓存")
@@ -520,9 +629,12 @@ def main():
     dp.set_defaults(func=cmd_download, progress=True)
 
     ip = sub.add_parser("info", help="查看单本教材详情")
-    ip.add_argument("content_id")
+    ip.add_argument("content_id", help="contentId 或详情页 URL")
     ip.add_argument("--json", action="store_true")
     ip.set_defaults(func=cmd_info)
+
+    dp2 = sub.add_parser("doctor", help="环境自检（Python/缓存/网络/依赖）")
+    dp2.set_defaults(func=cmd_doctor)
 
     args = parser.parse_args()
     try:

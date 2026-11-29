@@ -54,7 +54,9 @@ macOS / Linux 把 `python` 换成 `python3`；Windows 下 `py` 也可以。
 | 版本核对 | 同一册可能有多个版本、甚至两个系列（人教 PEP vs 人教精通）。脚本列全候选，**由人确认后**才下载 |
 | 下载 PDF | 优先取平台源文件；取不到时自动用公开页面图合成 A4 PDF |
 | 自动校验 | 校验 `%PDF` 魔数、实际页数 vs 平台声明页数、实际字节数 vs 平台声明字节数，不符就报警 |
-| 本地缓存 | 教材索引缓存在 `%LOCALAPPDATA%/smartedu-cache`（Linux/macOS 为 `~/.cache`），24 小时自动刷新 |
+| 本地缓存 | 教材索引缓存在 `%LOCALAPPDATA%/smartedu-cache`（Linux/macOS 为 `~/.cache/smartedu-download`），24 小时自动刷新；`SMARTEDU_CACHE` 可改位置 |
+| 断点续传 | 大文件被截断会自动用 HTTP Range 续传，完成后才落盘，中断留下 `.part` 残留下次继续 |
+| 环境自检 | `doctor` 子命令一次报出缓存、索引、接口可达性、PyMuPDF 状态 |
 | 零依赖 | 纯 Python 标准库；合成 PDF 时可选 PyMuPDF / Pillow（都没有会自动降级） |
 
 ---
@@ -148,8 +150,15 @@ python scripts/smartedu.py download --stage 小学 --grade 四年级 --subject �
 # 批量：同条件下全部命中项
 python scripts/smartedu.py download --grade 四年级 --volume 上册 --subject 语文 --version 统编 --all --out "./教学资料"
 
-# 指定 contentId
+# 指定 contentId（也可以直接粘平台详情页 URL）
 python scripts/smartedu.py download --id 654e3d1e-c995-4340-81c5-abd7881d835b --out "./教学资料"
+python scripts/smartedu.py download --id "https://basic.smartedu.cn/tchMaterial/detail?contentId=654e3d1e-c995-4340-81c5-abd7881d835b" --out "./教学资料"
+
+# 按出版社过滤（标签里的「版本」不含出版社）
+python scripts/smartedu.py search --grade 四年级 --subject 数学 --publisher 人民教育出版社
+
+# 环境自检
+python scripts/smartedu.py doctor
 
 # 只看直链不下载
 python scripts/smartedu.py download --id <contentId> --dry-run
