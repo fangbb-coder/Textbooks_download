@@ -13,7 +13,8 @@ alwaysApply: false
    小学英语有 PEP（吴欣）与精通版（苗兴伟）两套「人教版」。缺失就问用户，不要猜。
 2. 先检索，把候选（版本/主编/出版社/册次/页数/大小/contentId）发给用户确认，确认后再下载。
 3. 命令：
-   `python skills/smartedu-download/scripts/smartedu.py search|download|info ...`
+   `python skills/smartedu-download/scripts/smartedu.py search|download|info|bookmarks ...`
+   （`bookmarks <pdf>` 给已有教材补加章节书签，下载时默认已自动加）
 4. 下载后回报文件绝对路径、大小、页数。脚本提示「图片版（无文本层）」时必须如实说明：搜词/出题需先 OCR。
 
 详见 `README.md`。

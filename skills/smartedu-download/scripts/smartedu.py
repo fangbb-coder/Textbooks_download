@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import statistics
 import sys
 import time
 import urllib.error
@@ -201,6 +202,502 @@ def download_with_resume(url, dest, timeout=180, progress=True):
         # 未收满 → 下一轮用 Range 续传
         time.sleep(1)
     raise RuntimeError("下载未完成且续传失败")
+
+
+def _strip_ws(s):
+    return re.sub(r"\s+", "", s or "")
+
+
+def _page_lines(doc, index):
+    """某页的所有文本行。"""
+    out = []
+    try:
+        data = doc[index].get_text("dict")
+    except Exception:
+        return out
+    for block in data.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            txt = "".join(s.get("text", "") for s in line.get("spans", []))
+            if txt.strip():
+                out.append(txt)
+    return out
+
+
+TOC_HINT = re.compile(r"^[^0-9]{2,48}[.．·‧…・\s]{1,}\d{1,4}$")
+
+
+def _toc_pages(doc):
+    """找出目录页。
+
+    两种版式：
+      1) 文字目录——行内「标题 + 引导点 + 页码」，按命中行数判定连续页；
+      2) 图解目录——整页只有「目录」二字（数学四上），按标题页判定。
+    """
+    n = min(doc.page_count, 40)
+    marked, dense = [], []
+    for i in range(n):
+        lines = _page_lines(doc, i)
+        if any(_strip_ws(ln) == "目录" for ln in lines):
+            marked.append(i)
+        if sum(1 for ln in lines if TOC_HINT.match(ln.strip())) >= 3:
+            dense.append(i)
+    best, cur = [], []
+    for i in dense:
+        if cur and i != cur[-1] + 1:
+            if len(cur) > len(best):
+                best = cur
+            cur = []
+        cur.append(i)
+    if len(cur) > len(best):
+        best = cur
+    if marked:
+        near = set(marked)
+        for i in dense:
+            if any(abs(i - m) <= 2 for m in marked):
+                near.add(i)
+        return sorted(near)
+    return best
+
+
+GROUP_WORDS = {
+    "阅读", "习作", "口语交际", "交流平台", "综合学习", "回顾与思考",
+    "积累与运用", "语文园地", "快乐读书吧", "例文", "写作", "主题阅读",
+    "拓展阅读", "单元复习", "复习", "小结",
+}
+UNIT_RE = re.compile(r"^第[一二三四五六七八九十百零]+单元")
+LEADER_RE = re.compile(r"[.．·‧…・]{2,}")
+SPACE_RE = re.compile(r"[\s\u00a0\u2000-\u200f\u3000]+")
+
+
+def _is_leader(text):
+    """是否是引导点 / 空白（不是标题文字）。"""
+    s = (text or "").strip()
+    if not s:
+        return True
+    return all(c in ".．·‧…・" for c in s)
+
+
+def _toc_lines(doc, pg):
+    """把目录页拆成行级记录：文字、字号、缩进 x、是否带页码。"""
+    try:
+        data = doc[pg].get_text("dict")
+    except Exception:
+        return []
+    out = []
+    for bi, block in enumerate(data.get("blocks", [])):
+        if block.get("type") != 0:
+            continue
+        for li, line in enumerate(block.get("lines", [])):
+            spans = line.get("spans", [])
+            if not spans:
+                continue
+            texts = [s.get("text", "") for s in spans]
+            last = texts[-1].strip()
+            has_page = last.isdigit() and len(last) <= 4
+            body = spans[:-1] if has_page else spans
+            meaningful = [s for s in body if not _is_leader(s.get("text", ""))]
+            if not meaningful:
+                continue
+            raw = LEADER_RE.sub("", "".join(s.get("text", "") for s in body))
+            flat = SPACE_RE.sub("", raw).replace("◎", "")
+            m = re.match(r"^(\d+)(\*?)(.*)$", flat)
+            num = m.group(1) if m else ""
+            star = m.group(2) if m else ""
+            name = m.group(3) if m else flat
+            if not name:
+                continue
+            label = ("%s%s %s" % (num, star, name)) if num else name
+            out.append({
+                "page": pg, "block": bi, "line": li,
+                "label": label, "name": name, "num": num, "star": star,
+                "own_printed": int(last) if has_page else None,
+                "circle": "◎" in raw,
+                "size": round(meaningful[-1].get("size", 0), 1),
+                "x0": round(min(s.get("bbox", [0, 0, 0, 0])[0] for s in meaningful), 1),
+            })
+    return out
+
+
+def _is_noise(r):
+    """目录页里的水印、页脚说明、目录大标题等非条目行。"""
+    name = r["name"]
+    if not name:
+        return True
+    if "仅供个人学习" in name or "未经授权" in name:
+        return True
+    if r["size"] >= 20:
+        return True
+    return len(name) > (40 if r["own_printed"] else 8)
+
+
+def _merge_parts(parts):
+    """把被折行拆开的标题合并成一条（如「我和」+「过一天」）。"""
+    out = dict(parts[0])
+    out["name"] = "".join(p["name"] for p in parts)
+    out["label"] = ("%s%s %s" % (out["num"], out["star"], out["name"])) if out["num"] else out["name"]
+    out["own_printed"] = parts[-1]["own_printed"]
+    out["size"] = max(p["size"] for p in parts)
+    out["x0"] = min(p["x0"] for p in parts)
+    out["kind"] = "item"
+    return out
+
+
+def _assign_levels(entries):
+    """按目录栏位缩进定层级：单元=1；分组标题与◎栏目=2；顶格条目=2；其余=3。"""
+    by_page = {}
+    for e in entries:
+        by_page.setdefault(e["page"], []).append(e)
+    for items in by_page.values():
+        xs = sorted({e["x0"] for e in items})
+        clusters = []
+        cur = [xs[0]]
+        for x in xs[1:]:
+            if x - cur[-1] > 40:
+                clusters.append(cur)
+                cur = [x]
+            else:
+                cur.append(x)
+        clusters.append(cur)
+        left = {}
+        for c in clusters:
+            for x in c:
+                left[x] = c[0]
+        for e in items:
+            if e["kind"] == "unit":
+                e["level"] = 1
+            elif e["kind"] in ("group", "circle"):
+                e["level"] = 2
+            elif abs(e["x0"] - left[e["x0"]]) < 2.5:
+                e["level"] = 2
+            else:
+                e["level"] = 3
+
+
+def _parse_text_toc(doc, pages):
+    """解析目录页 -> 条目列表。
+
+    实测排版（人教语文四上）：
+      ['第一单元' 13] | ['...' 13] | ['1' 13]                              单元，有页码
+      ['阅读' 11.5] | ['\u2009' 11.5]                                      分组标题，无页码
+      ['\u2003' 13] | ['1\t' 13] | ['观潮' 13] | ['...' 13] | ['2' 13]    课文，带课号
+      ['\u2003' 13] | [' ' 12] | ['秋晚的江上' 12] | ['...' 13] | ['7' 13] 子课文
+      ['\t' 13] | ['◎' 13] | ['语文园地' 13] | ['...' 13] | ['11' 13]
+
+    层级不靠字号（单元与课文同为 13pt），靠「单元标记 / 分组标题 / ◎ / 栏位缩进」。
+    返回 (entries, toc_end)；entries 为 dict 列表。
+    """
+    recs = []
+    for pg in pages:
+        recs.extend(_toc_lines(doc, pg))
+    recs = [r for r in recs if not _is_noise(r)]
+    if not recs:
+        return [], 0
+    for i, r in enumerate(recs):
+        if UNIT_RE.match(r["name"]):
+            r["kind"] = "unit"
+        elif r["circle"]:
+            r["kind"] = "circle"
+        elif r["name"] in GROUP_WORDS:
+            r["kind"] = "group"
+        elif r["own_printed"] is not None:
+            r["kind"] = "item"
+        elif r["size"] < 12.5:
+            r["kind"] = "group"
+        else:
+            prev = recs[i - 1] if i else None
+            r["kind"] = "wrap" if (prev and prev["kind"] == "group") else "group"
+    entries = []
+    i = 0
+    while i < len(recs):
+        r = recs[i]
+        if r["kind"] == "wrap":
+            parts = [r]
+            j = i + 1
+            while j < len(recs) and recs[j]["kind"] == "wrap":
+                parts.append(recs[j])
+                j += 1
+            if j < len(recs) and recs[j]["own_printed"] is not None:
+                parts.append(recs[j])
+                entries.append(_merge_parts(parts))
+                i = j + 1
+                continue
+            r["kind"] = "group"
+        entries.append(r)
+        i += 1
+    _assign_levels(entries)
+    for e in entries:
+        e["printed"] = e["own_printed"]
+        e["verify"] = e["own_printed"] is not None
+    for i, e in enumerate(entries):
+        if e["printed"] is None:
+            for j in range(i + 1, len(entries)):
+                if entries[j]["printed"] is not None:
+                    e["printed"] = entries[j]["printed"]
+                    break
+    return entries
+
+
+CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+          "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _numeric_lines(doc, pg):
+    """页面上独立成行的页码及其位置。"""
+    out = []
+    try:
+        data = doc[pg].get_text("dict")
+    except Exception:
+        return out
+    for block in data.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = line.get("spans", [])
+            if not spans:
+                continue
+            flat = _strip_ws("".join(s.get("text", "") for s in spans))
+            if flat.isdigit() and len(flat) <= 4:
+                bbox = line.get("bbox") or (0, 0, 0, 0)
+                out.append({"x0": bbox[0], "text": flat,
+                            "yc": (bbox[1] + bbox[3]) / 2.0})
+    return out
+
+
+def _graphical_pages(doc, marked):
+    """图解目录页：「目录」标题页 + 紧随其后、页码右对齐成列的续页。"""
+    out = list(marked)
+    for m in marked:
+        for p in (m + 1, m + 2):
+            if p >= doc.page_count or p in out:
+                continue
+            nums = _numeric_lines(doc, p)
+            if len(nums) < 3:
+                continue
+            xs = [n["x0"] for n in nums]
+            if max(xs) - min(xs) > 25:      # 页码不成列 -> 不是目录页
+                continue
+            out.append(p)
+    return sorted(out)
+
+
+def _parse_graphical_toc(doc, pages):
+    """图解/表格式目录。
+
+    例：人教数学四上——圆形徽标「一」、右侧标题「万以上数的认识」、最右页码「1」，
+    三者是彼此独立的文本块，只能靠纵向位置对齐。
+    """
+    entries = []
+    for pg in pages:
+        titles, nums, marks = [], [], []
+        try:
+            data = doc[pg].get_text("dict")
+        except Exception:
+            continue
+        for block in data.get("blocks", []):
+            if block.get("type") != 0:
+                continue
+            for line in block.get("lines", []):
+                spans = line.get("spans", [])
+                if not spans:
+                    continue
+                flat = _strip_ws("".join(s.get("text", "") for s in spans))
+                if not flat or flat == "目录" or "仅供个人学习" in flat:
+                    continue
+                bbox = line.get("bbox") or (0, 0, 0, 0)
+                item = {"text": flat, "x0": bbox[0], "y0": bbox[1],
+                        "yc": (bbox[1] + bbox[3]) / 2.0,
+                        "h": max(1.0, bbox[3] - bbox[1]),
+                        "size": max(s.get("size", 0) for s in spans)}
+                if flat.isdigit() and len(flat) <= 4:
+                    nums.append(item)
+                elif flat in CN_NUM:
+                    marks.append(item)
+                else:
+                    titles.append(item)
+        if not titles or not nums:
+            continue
+        sizes = sorted(t["size"] for t in titles)
+        med = sizes[len(sizes) // 2]
+        badges = [m for m in marks if m["size"] > med]
+        titles = [t for t in titles if t["size"] >= med - 2]
+        for t in sorted(titles, key=lambda x: x["y0"]):
+            tol = max(6.0, 0.5 * t["h"])
+            cands = [n for n in nums
+                     if abs(n["yc"] - t["yc"]) <= tol and n["x0"] > t["x0"] + 20]
+            if not cands:
+                continue
+            n = min(cands, key=lambda x: abs(x["yc"] - t["yc"]))
+            above = [b for b in badges if b["y0"] <= t["y0"] + 3]
+            unit = max(above, key=lambda x: x["y0"])["text"] if above else None
+            entries.append({"page": pg, "kind": "item", "name": t["text"],
+                            "label": t["text"], "own_printed": int(n["text"]),
+                            "unit": unit, "size": t["size"], "x0": t["x0"]})
+    return entries
+
+
+def _assemble_graphical(entries):
+    """把图解目录条目组装成「单元 -> 课题」两级结构。"""
+    out = []
+    cur = None
+    for e in entries:
+        u = e.get("unit")
+        if u and u != cur:
+            cur = u
+            name = "第%s单元" % u
+            out.append({"kind": "unit", "level": 1, "name": name, "label": name,
+                        "own_printed": e["own_printed"], "printed": e["own_printed"],
+                        "verify": False, "size": e["size"], "x0": e["x0"], "page": e["page"]})
+        out.append({"kind": "item", "level": 2, "name": e["name"], "label": e["label"],
+                    "own_printed": e["own_printed"], "printed": e["own_printed"],
+                    "verify": True, "size": e["size"], "x0": e["x0"], "page": e["page"]})
+    return out
+
+
+def parse_toc(doc):
+    """解析目录页 -> 条目列表。
+
+    支持两种版式：
+      1) 文字目录（人教语文四上）——行内「标题 + 引导点 + 页码」，两栏排版；
+      2) 图解目录（人教数学四上）——徽标/标题/页码各占独立文本块，纵向对齐。
+    返回 (entries, toc_end)；entries 为 dict 列表。
+    """
+    pages = _toc_pages(doc)
+    if not pages:
+        return [], 0
+    entries = _parse_text_toc(doc, pages)
+    got = [e for e in entries if e.get("own_printed") is not None]
+    if len(got) < 3:
+        marked = [p for p in pages if any(_strip_ws(ln) == "目录" for ln in _page_lines(doc, p))]
+        gpages = _graphical_pages(doc, marked) if marked else []
+        g = _assemble_graphical(_parse_graphical_toc(doc, gpages))
+        if len([e for e in g if e.get("own_printed") is not None]) > len(got):
+            entries = g
+    return entries, (max(pages) + 1 if pages else 0)
+
+
+def _title_on_page(title, lines, flat=None):
+    """标题是否出现在该页。
+
+    三种情况：整行命中；被逐字拆行渲染（如单元封面「第」「一」「单」「元」）
+    → 整页拼接后命中；标题被折成两段 → 按顺序在两行里找到。
+    """
+    if not title:
+        return False
+    if any(title in ln for ln in lines):
+        return True
+    if flat and title in flat:
+        return True
+    n = len(title)
+    for cut in (n // 2, max(1, n // 3)):
+        if cut >= n:
+            continue
+        parts = [title[:cut], title[cut:]]
+        idx = 0
+        ok = True
+        for part in parts:
+            found = False
+            while idx < len(lines):
+                if part in lines[idx]:
+                    idx += 1
+                    found = True
+                    break
+                idx += 1
+            if not found:
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def _locate(doc, entries, toc_end):
+    """把目录条目定位到正文页（0 基）。
+
+    主用「印刷页码 + 偏移量」：目录里的页码是印刷页码，与 PDF 页序差一个常数，
+    用中位数求出该偏移（排除书末索引造成的离群值），再逐条校验标题是否真在该页。
+    """
+    page_lines = []
+    page_flat = []
+    for i in range(doc.page_count):
+        lines = [_strip_ws(l) for l in _page_lines(doc, i)]
+        page_lines.append(lines)
+        page_flat.append("".join(lines))
+    first = []
+    for e in entries:
+        hit = None
+        if e["name"]:
+            for i in range(toc_end, doc.page_count):
+                if _title_on_page(e["name"], page_lines[i], page_flat[i]):
+                    hit = i
+                    break
+        first.append(hit)
+    lim = int(doc.page_count * 0.85)
+    diffs = [first[i] - entries[i]["own_printed"]
+             for i in range(len(entries))
+             if first[i] is not None and entries[i]["own_printed"] is not None
+             and first[i] < lim]
+    offset = int(statistics.median(diffs)) if diffs else 0
+    pages = []
+    for i, e in enumerate(entries):
+        printed = e.get("printed")
+        cand = None
+        if printed:
+            c = printed + offset
+            if 0 <= c < doc.page_count:
+                if not e.get("verify"):
+                    cand = c
+                elif _title_on_page(e["name"], page_lines[c], page_flat[c]):
+                    cand = c
+                else:
+                    for d in (1, -1, 2, -2, 3, -3, 4, -4):
+                        c2 = c + d
+                        if (toc_end <= c2 < doc.page_count
+                                and _title_on_page(e["name"], page_lines[c2], page_flat[c2])):
+                            cand = c2
+                            break
+        if cand is None:
+            cand = first[i]
+        pages.append(cand)
+    return pages
+
+
+def add_bookmarks(pdf_path):
+    """给教材 PDF 写入章节书签（解析目录页 -> 定位正文页 -> 写 outline）。"""
+    try:
+        import fitz
+    except ImportError:
+        return {"ok": False, "note": "未安装 PyMuPDF，无法加书签"}
+    doc = fitz.open(pdf_path)
+    try:
+        if not any((doc[i].get_text() or "").strip() for i in range(min(6, doc.page_count))):
+            return {"ok": False, "note": "该 PDF 无文字层（图片版），无法解析目录"}
+        entries, toc_end = parse_toc(doc)
+        if not entries:
+            return {"ok": False, "note": "未找到可解析的目录页"}
+        resolved = _locate(doc, entries, toc_end)
+        toc = []
+        prev = 1
+        missing = 0
+        for e, pg in zip(entries, resolved):
+            if pg is None:
+                missing += 1
+                continue
+            lv = min(e.get("level", 3), prev + 1)
+            toc.append([lv, e["label"], pg + 1])
+            prev = lv
+        if not toc:
+            return {"ok": False, "note": "目录条目未能定位到正文页"}
+        doc.set_toc(toc)
+        try:
+            doc.save(pdf_path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+        except Exception:
+            doc.save(pdf_path, incremental=True)
+        return {"ok": True, "count": len(toc), "levels": sorted({t[0] for t in toc}),
+                "missing": missing, "note": "已写入 %d 个书签" % len(toc)}
+    finally:
+        doc.close()
 
 
 def matches(rec, args):
@@ -452,15 +949,27 @@ def download_one(content_id, out_dir, args):
                 warn.append("字节数与平台声明不符(平台 %d / 实际 %d)" % (declared_size, actual_bytes))
             if declared_pages and actual_pages and declared_pages != actual_pages:
                 warn.append("页数与平台声明不符(平台 %d / 实际 %d)" % (declared_pages, actual_pages))
+            bm = None
+            notes = []
+            if getattr(args, "bookmarks", True):
+                bm = add_bookmarks(dest)
+                if not bm.get("ok"):
+                    warn.append("书签未添加：%s" % bm.get("note"))
+                else:
+                    notes.append("已加章节书签 %d 个（%d 级层级）" % (bm["count"], len(bm["levels"])))
+            final_bytes = os.path.getsize(dest)
             return {
                 "contentId": content_id,
                 "title": (detail.get("global_title") or {}).get("zh-CN", ""),
                 "file": dest,
-                "sizeMB": round(actual_bytes / 1048576.0, 2),
-                "bytes": actual_bytes,
+                "sizeMB": round(final_bytes / 1048576.0, 2),
+                "bytes": final_bytes,
+                "downloadedBytes": actual_bytes,
                 "pages": actual_pages,
                 "declaredPages": declared_pages,
                 "declaredBytes": declared_size,
+                "bookmarks": bm,
+                "notes": notes,
                 "warn": warn,
                 "url": url,
             }
@@ -509,6 +1018,8 @@ def cmd_download(args):
                 print("  OK  %s" % res["file"])
                 print("      %sMB / %s 页（平台声明 %s 页）" % (
                     res["sizeMB"], res["pages"] or "?", res["declaredPages"] or "?"))
+                for n in res.get("notes") or []:
+                    print("      -- " + n)
                 for w in res.get("warn") or []:
                     print("      !! " + w)
         except Exception as exc:
@@ -596,6 +1107,30 @@ def cmd_doctor(args):
     return 0 if not bad else 1
 
 
+def cmd_bookmarks(args):
+    """给已下载的教材 PDF 加章节书签。"""
+    path = os.path.abspath(args.pdf)
+    if not os.path.exists(path):
+        print("文件不存在：%s" % path, file=sys.stderr)
+        return 2
+    res = add_bookmarks(path)
+    if not res.get("ok"):
+        print("未添加书签：%s" % res.get("note"))
+        return 1
+    print(res.get("note"))
+    print("书签数：%d   层级：%s" % (res["count"], res["levels"]))
+    if res.get("missing"):
+        print("未能定位到正文页的条目：%d" % res["missing"])
+    try:
+        import fitz
+        d = fitz.open(path)
+        print("回读校验：outline %d 项" % len(d.get_toc()))
+        d.close()
+    except Exception as exc:
+        print("回读失败：%s" % exc)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="国家中小学智慧教育平台教材检索与下载")
@@ -627,7 +1162,13 @@ def main():
     dp.add_argument("--no-progress", dest="progress", action="store_false")
     dp.add_argument("--no-image-fallback", dest="no_image_fallback", action="store_true",
                     help="源 PDF 不可公开下载时不改用页面图合成")
-    dp.set_defaults(func=cmd_download, progress=True)
+    dp.add_argument("--no-bookmarks", dest="bookmarks", action="store_false",
+                    help="不加章节书签（默认加）")
+    dp.set_defaults(func=cmd_download, progress=True, bookmarks=True)
+
+    bp = sub.add_parser("bookmarks", help="给已下载的教材 PDF 加章节书签")
+    bp.add_argument("pdf", help="PDF 文件路径")
+    bp.set_defaults(func=cmd_bookmarks)
 
     ip = sub.add_parser("info", help="查看单本教材详情")
     ip.add_argument("content_id", help="contentId 或详情页 URL")
