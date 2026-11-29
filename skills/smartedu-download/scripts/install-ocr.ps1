@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   给 smartedu-download 技能安装本地 OCR 依赖（PaddleOCR 官方上游，纯 CPU 推理）。
 

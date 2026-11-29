@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   把 smartedu-download 技能安装到本机各 AI Agent 的技能目录。
 .EXAMPLE
